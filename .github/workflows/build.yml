@@ -22,10 +22,15 @@ jobs:
           set -o pipefail
           xcodebuild -project OpenCodePi.xcodeproj -scheme OpenCodePi -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} build | tail -60
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} build 2>&1 | tee build.log | grep -E 'error:|warning:|BUILD' | sort -u
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/OpenCodePi.app Payload/
           zip -qry OpenCodePi.ipa Payload
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: log-build
+          path: build.log
       - uses: actions/upload-artifact@v5
         with:
           name: OpenCodePi-ipa
@@ -72,7 +77,7 @@ jobs:
           echo "$RUNTIME"
           xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID" -b | tail -1
           xcodebuild -project OpenCodePi.xcodeproj -scheme OpenCodePi -destination "id=$ID" \
-            -derivedDataPath build -resultBundlePath result.xcresult test | grep -vE '^\s+(cd|builtin|/Applications)|^$' | tail -150
+            -derivedDataPath build -resultBundlePath result.xcresult test 2>&1 | tee test.log | grep -E 'error:|Test Case|TEST|BUILD'
       - name: Collect screenshots
         if: always()
         run: xcrun xcresulttool export attachments --path result.xcresult --output-path shots || true
@@ -82,5 +87,26 @@ jobs:
           name: screenshots
           path: |
             shots
+            test.log
             ~/server.log
             ~/proxy.log
+  publish:
+    # Puts the app, screenshots and logs on the Releases page.
+    needs: [ipa, door, test]
+    if: always() && !cancelled() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: all
+      - run: |
+          (cd all && zip -qry ../test-results.zip . -x '*.ipa')
+          cp all/OpenCodePi-ipa/OpenCodePi.ipa . || true
+          printf 'Commit %s\nApp build: %s\nServer tests: %s\nPhone tests: %s\n' "$GITHUB_SHA" '${{ needs.ipa.result }}' '${{ needs.door.result }}' '${{ needs.test.result }}' > notes.txt
+          gh release delete newest --yes --cleanup-tag || true
+          gh release create newest --prerelease --target "$GITHUB_SHA" --title "Newest build" --notes-file notes.txt $(ls OpenCodePi.ipa test-results.zip 2>/dev/null)

@@ -1,0 +1,105 @@
+import Network
+import SwiftUI
+
+/// The OpenCode page with a slim bar on top.
+struct MainView: View {
+    let server: Server
+    @Environment(\.scenePhase) private var phase
+    @Environment(ServerStore.self) private var store
+    @State private var page = PageModel()
+    @State private var editing = false
+    @State private var confirmForget = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            bar
+            ZStack {
+                PageView(model: page)
+                    .opacity(page.state == .ready ? 1 : 0)
+                    .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
+                switch page.state {
+                case .ready: EmptyView()
+                case .connecting:
+                    ProgressView("Connecting…").accessibilityIdentifier("connecting")
+                case let .failed(message):
+                    ContentUnavailableView {
+                        Label("Can't open OpenCode", systemImage: "wifi.exclamationmark")
+                    } description: {
+                        Text(message)
+                    } actions: {
+                        Button("Try again") { page.connect() }.buttonStyle(.borderedProminent)
+                        Button("Change server") { editing = true }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Color(uiColor: page.color ?? .systemBackground).ignoresSafeArea())
+        .preferredColorScheme(page.state == .ready ? page.scheme : nil)
+        .sheet(isPresented: $editing, onDismiss: { if page.state != .ready { page.connect() } }) { ConnectView(editing: server) }
+        .sheet(item: $page.shared) { ShareSheet(url: $0.url) }
+        .confirmationDialog("Sign out and forget this server?", isPresented: $confirmForget, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) {
+                Task {
+                    await PageModel.clearLogin()
+                    store.forget()
+                }
+            }
+        }
+        .task {
+            page.server = server
+            page.connect()
+            for await _ in NetworkChanges.stream() { page.recheck() }
+        }
+        .onChange(of: phase) { _, now in if now == .active { page.recheck() } }
+    }
+
+    private var bar: some View {
+        HStack(spacing: 6) {
+            Circle().fill(page.online ? .green : .orange).frame(width: 7, height: 7)
+            Text(page.online ? (page.current?.host() ?? "OpenCode") : "Reconnecting…")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer()
+            Menu {
+                Button("Reload page", systemImage: "arrow.clockwise") { page.connect() }
+                Button("Change server", systemImage: "server.rack") { editing = true }
+                Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { confirmForget = true }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .frame(width: 44, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("App menu")
+            .accessibilityIdentifier("menu")
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .frame(height: 30)
+    }
+}
+
+/// Fires when the phone moves between Wi-Fi, mobile data and Tailscale.
+enum NetworkChanges {
+    static func stream() -> AsyncStream<Void> {
+        AsyncStream { out in
+            let monitor = NWPathMonitor()
+            var first = true
+            monitor.pathUpdateHandler = { path in
+                defer { first = false }
+                if !first, path.status == .satisfied { out.yield() }
+            }
+            out.onTermination = { _ in monitor.cancel() }
+            monitor.start(queue: DispatchQueue(label: "network"))
+        }
+    }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}

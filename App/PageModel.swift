@@ -1,0 +1,283 @@
+import Observation
+import SwiftUI
+import WebKit
+
+/// Owns the web page: login, loading, reconnecting, files, links and pop-ups.
+@MainActor
+@Observable
+final class PageModel: NSObject {
+    enum State: Equatable { case connecting, ready, failed(String) }
+    struct Shared: Identifiable { let id = UUID(); let url: URL }
+
+    private(set) var state = State.connecting
+    private(set) var online = true
+    private(set) var current: URL?
+    private(set) var color: UIColor?
+    private(set) var scheme: ColorScheme?
+    var shared: Shared?
+
+    @ObservationIgnored var server: Server?
+    @ObservationIgnored private var job: Task<Void, Never>?
+    @ObservationIgnored private var crashes: [Date] = []
+    @ObservationIgnored private var downloads: [ObjectIdentifier: URL] = [:]
+    @ObservationIgnored private var colorWatch: NSKeyValueObservation?
+
+    @ObservationIgnored private(set) lazy var web: WKWebView = {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.allowsInlineMediaPlayback = true
+        config.userContentController.addUserScript(WKUserScript(source: Self.clipboardScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController.addScriptMessageHandler(ClipboardBridge(owner: self), contentWorld: .page, name: "clipboard")
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        web.isOpaque = false
+        web.backgroundColor = .clear
+        web.scrollView.bounces = false
+        // The page keeps itself clear of the notch and the home bar.
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        colorWatch = web.observe(\.underPageBackgroundColor, options: [.new]) { [weak self] web, _ in
+            MainActor.assumeIsolated { self?.take(web.underPageBackgroundColor) }
+        }
+        return web
+    }()
+
+    private var login: Login? {
+        guard let server, let password = Keychain.password else { return nil }
+        return Login(username: server.username, password: password)
+    }
+
+    // MARK: Connecting
+
+    func connect() {
+        job?.cancel()
+        job = Task {
+            guard let server, let login else {
+                state = .failed("The saved password is missing. Choose Change server and type it again.")
+                return
+            }
+            state = .connecting
+            do {
+                let found = try await Connection.open(server, login: login)
+                await show(found)
+            } catch is CancellationError {
+            } catch {
+                online = false
+                state = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    /// After a network change or on return to the app. Leaves the page alone while its address still works.
+    func recheck() {
+        guard state != .connecting else { return }
+        guard state == .ready, let old = current else { return connect() }
+        job?.cancel()
+        job = Task {
+            guard let server, let login else { return }
+            var pause = 1.0
+            while !Task.isCancelled {
+                if (try? await Connection.check(old, login: login, timeout: 5)) != nil {
+                    online = true
+                    return
+                }
+                if Task.isCancelled { return }
+                online = false
+                if server.away != nil, let found = try? await Connection.open(server, login: login), found.url != old {
+                    await show(found, page: Address.move(web.url, from: old, to: found.url))
+                    return
+                }
+                try? await Task.sleep(for: .seconds(pause))
+                pause = min(pause * 2, 30)
+            }
+        }
+    }
+
+    private func show(_ found: Connected, page: URL? = nil) async {
+        let cookies = web.configuration.websiteDataStore.httpCookieStore
+        for cookie in found.cookies { await cookies.setCookie(cookie) }
+        guard !Task.isCancelled else { return }
+        let target = page ?? Address.move(web.url, from: current, to: found.url)
+        current = found.url
+        online = true
+        web.load(URLRequest(url: target))
+    }
+
+    static func clearLogin() async {
+        let store = WKWebsiteDataStore.default()
+        await store.removeData(ofTypes: [WKWebsiteDataTypeCookies], modifiedSince: .distantPast)
+    }
+
+    private func take(_ new: UIColor?) {
+        guard let new else { return }
+        var white: CGFloat = 0, alpha: CGFloat = 0
+        guard new.getWhite(&white, alpha: &alpha), alpha > 0.9 else { return }
+        color = new
+        scheme = white < 0.5 ? .dark : .light
+    }
+
+    fileprivate func isOurs(_ origin: WKSecurityOrigin) -> Bool {
+        guard let current else { return false }
+        let port = current.port ?? (current.scheme == "https" ? 443 : 80)
+        let other = origin.port == 0 ? (origin.protocol == "https" ? 443 : 80) : origin.port
+        return origin.host == current.host() && origin.protocol == current.scheme && port == other
+    }
+
+    private func isOurs(_ url: URL) -> Bool {
+        url.host() == current?.host() && url.port == current?.port && url.scheme == current?.scheme
+    }
+
+    // MARK: Clipboard
+
+    /// Safari hides the clipboard from http pages, which would break the copy buttons at home.
+    static let clipboardScript = """
+    (() => {
+      if (navigator.clipboard) return;
+      const send = (m) => window.webkit.messageHandlers.clipboard.postMessage(m);
+      const clipboard = {
+        writeText: async (text) => { await send({ kind: "copy", text: String(text) }); },
+        readText: async () => (await send({ kind: "paste" })) || "",
+        write: async (items) => {
+          for (const item of items) {
+            if (!item.types.includes("text/plain")) continue;
+            return clipboard.writeText(await (await item.getType("text/plain")).text());
+          }
+          throw new DOMException("Only text can be copied", "NotAllowedError");
+        },
+      };
+      Object.defineProperty(navigator, "clipboard", { value: clipboard, configurable: true });
+    })();
+    """
+}
+
+/// Separate object, because the web view keeps a strong hold on its message handlers.
+private final class ClipboardBridge: NSObject, WKScriptMessageHandlerWithReply {
+    weak var owner: PageModel?
+    init(owner: PageModel) { self.owner = owner }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        guard let owner, message.frameInfo.isMainFrame, owner.isOurs(message.frameInfo.securityOrigin),
+              let body = message.body as? [String: Any] else { return replyHandler(nil, "Not allowed") }
+        switch body["kind"] as? String {
+        case "copy":
+            UIPasteboard.general.string = body["text"] as? String ?? ""
+            replyHandler(true, nil)
+        case "paste": replyHandler(UIPasteboard.general.string ?? "", nil)
+        default: replyHandler(nil, "Unknown request")
+        }
+    }
+}
+
+// MARK: - Loading, links and files
+
+extension PageModel: WKNavigationDelegate, WKDownloadDelegate {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        state = .ready
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let code = (error as NSError).code
+        // A newer load replaced this one, or it became a download.
+        if code == NSURLErrorCancelled || code == 102 { return }
+        online = false
+        state = .failed(error.localizedDescription)
+    }
+
+    /// iOS stopped the page, usually to free memory. Load it again, but not forever.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        crashes = crashes.filter { $0.timeIntervalSinceNow > -60 } + [Date()]
+        if crashes.count > 3 {
+            state = .failed("The page keeps running out of memory. Close other apps and try again.")
+        } else {
+            connect()
+        }
+    }
+
+    func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic else { return (.performDefaultHandling, nil) }
+        // The password only ever goes to the saved server, and only once per request.
+        let port = current?.port ?? (current?.scheme == "https" ? 443 : 80)
+        guard let login, challenge.previousFailureCount == 0, space.host == current?.host(), space.port == port,
+              space.protocol == current?.scheme else { return (.cancelAuthenticationChallenge, nil) }
+        return (.useCredential, URLCredential(user: login.username, password: login.password, persistence: .forSession))
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        if action.shouldPerformDownload { return .download }
+        guard let url = action.request.url else { return .cancel }
+        guard action.targetFrame?.isMainFrame == true, ["http", "https", "mailto", "tel"].contains(url.scheme ?? ""), !isOurs(url) else { return .allow }
+        await UIApplication.shared.open(url)
+        return .cancel
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        response.canShowMIMEType ? .allow : .download
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = self }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: (suggestedFilename as NSString).lastPathComponent)
+        downloads[ObjectIdentifier(download)] = file
+        return file
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        if let file = downloads.removeValue(forKey: ObjectIdentifier(download)) { shared = Shared(url: file) }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        downloads.removeValue(forKey: ObjectIdentifier(download))
+        Task { _ = await ask("Download failed", error.localizedDescription, cancel: false) }
+    }
+}
+
+// MARK: - Pop-ups, camera and microphone
+
+extension PageModel: WKUIDelegate {
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url, ["http", "https", "mailto"].contains(url.scheme ?? "") { UIApplication.shared.open(url) }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin, initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
+        // iOS itself still asks before the first use.
+        isOurs(origin) ? .grant : .deny
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {
+        _ = await ask("OpenCode", message, cancel: false)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async -> Bool {
+        await ask("OpenCode", message, cancel: true) != nil
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
+        await ask("OpenCode", prompt, cancel: true, field: defaultText ?? "")
+    }
+
+    /// nil means cancelled.
+    private func ask(_ title: String, _ message: String, cancel: Bool, field: String? = nil) async -> String? {
+        var top = web.window?.rootViewController
+        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+        guard let top else { return nil }
+        return await withCheckedContinuation { done in
+            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            if let field { alert.addTextField { $0.text = field } }
+            if cancel { alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in done.resume(returning: nil) }) }
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in done.resume(returning: alert?.textFields?.first?.text ?? "") })
+            top.present(alert, animated: true)
+        }
+    }
+}
+
+struct PageView: UIViewRepresentable {
+    let model: PageModel
+    func makeUIView(context: Context) -> WKWebView { model.web }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+}

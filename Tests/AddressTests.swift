@@ -1,0 +1,65 @@
+import XCTest
+@testable import OpenCodePi
+
+final class AddressTests: XCTestCase {
+    private func urls(_ text: String) -> [String] { Address.candidates(text).map(\.absoluteString) }
+
+    func testHomeAddress() {
+        XCTAssertEqual(urls("192.168.2.148").first, "http://192.168.2.148:645/")
+        XCTAssertEqual(urls(" 192.168.2.148:645 ").first, "http://192.168.2.148:645/")
+        XCTAssertEqual(urls("raspberrypi.local").first, "http://raspberrypi.local:645/")
+        XCTAssertEqual(urls("http://192.168.2.148:645/?session=x#y"), ["http://192.168.2.148:645/"])
+    }
+
+    func testPublicAddressPrefersEncryption() {
+        XCTAssertEqual(urls("pi.example.com").first, "https://pi.example.com/")
+        XCTAssertEqual(urls("pi.example.com:8443").first, "https://pi.example.com:8443/")
+        XCTAssertEqual(urls("https://pi.example.com/code").first, "https://pi.example.com/code/")
+    }
+
+    func testBadInput() {
+        for text in ["", "   ", "two words", "ftp://x", "http://"] { XCTAssertEqual(urls(text), [], text) }
+    }
+
+    func testDropsLoginFromAddress() {
+        XCTAssertEqual(urls("http://me:secret@192.168.2.148:645"), ["http://192.168.2.148:645/"])
+    }
+
+    func testPrivateHosts() {
+        for host in ["10.0.0.2", "172.16.0.1", "172.31.9.9", "192.168.2.148", "100.64.0.1", "100.127.1.1", "localhost", "pi.tail1234.ts.net", "[fd7a::1]"] {
+            XCTAssertTrue(Address.isPrivate(host), host)
+        }
+        for host in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "192.169.1.1", "example.com", "192.168.2.148.evil.com", "2001:db8::1"] {
+            XCTAssertFalse(Address.isPrivate(host), host)
+        }
+    }
+
+    func testExposed() {
+        XCTAssertTrue(Address.isExposed(URL(string: "http://example.com/")!))
+        XCTAssertFalse(Address.isExposed(URL(string: "https://example.com/")!))
+        XCTAssertFalse(Address.isExposed(URL(string: "http://192.168.2.148:645/")!))
+    }
+
+    func testKeepsOpenChatWhenSwitchingAddress() {
+        let home = URL(string: "http://192.168.2.148:645/")!, away = URL(string: "https://pi.example.com/")!
+        XCTAssertEqual(Address.move(URL(string: "http://192.168.2.148:645/?session=ses_1"), from: home, to: away).absoluteString, "https://pi.example.com/?session=ses_1")
+        XCTAssertEqual(Address.move(URL(string: "https://other.com/?a=b"), from: home, to: away), away)
+        XCTAssertEqual(Address.move(nil, from: nil, to: away), away)
+    }
+
+    func testAnswers() {
+        XCTAssertNil(Connection.judge(status: 200, type: "application/json", body: Data()))
+        XCTAssertEqual(Connection.judge(status: 401, type: nil, body: Data()), .wrongPassword)
+        XCTAssertEqual(Connection.judge(status: 502, type: nil, body: Data()), .serverDown)
+        XCTAssertEqual(Connection.judge(status: 200, type: "text/html", body: Data()), .notOpenCode)
+    }
+
+    func testKeychain() {
+        Keychain.password = "pä$$ 1"
+        XCTAssertEqual(Keychain.password, "pä$$ 1")
+        Keychain.password = "2"
+        XCTAssertEqual(Keychain.password, "2")
+        Keychain.password = nil
+        XCTAssertNil(Keychain.password)
+    }
+}

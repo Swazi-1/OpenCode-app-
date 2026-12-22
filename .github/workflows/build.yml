@@ -1,0 +1,80 @@
+name: Build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - run: command -v xcodegen || brew install xcodegen
+      - run: xcodegen
+      - name: Build for iPhone (signed later, with your own Apple ID)
+        run: |
+          set -o pipefail
+          xcodebuild -project OpenCodePi.xcodeproj -scheme OpenCodePi -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} build | tail -60
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/OpenCodePi.app Payload/
+          zip -qry OpenCodePi.ipa Payload
+      - uses: actions/upload-artifact@v5
+        with:
+          name: OpenCodePi-ipa
+          path: OpenCodePi.ipa
+          if-no-files-found: error
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: command -v xcodegen || brew install xcodegen
+      - run: xcodegen
+      - name: Start a real OpenCode server
+        env:
+          VERSION: 2.6.6
+        run: |
+          curl -fsSL https://opencode.ai/install | bash
+          PASSWORD=$(openssl rand -hex 12)
+          echo "::add-mask::$PASSWORD"
+          export OPENCODE_SERVER_PASSWORD=$PASSWORD
+          mkdir -p ~/demo && cd ~/demo && git init -q .
+          nohup ~/.opencode/bin/opencode serve --hostname 127.0.0.1 --port 6460 > ~/server.log 2>&1 &
+          OPENCODE_UPSTREAM=http://127.0.0.1:6460 OPENCODE_WEBUI_PORT=6450 nohup node "$GITHUB_WORKSPACE/ci/proxy.js" > ~/proxy.log 2>&1 &
+          IP=$(ipconfig getifaddr en0 || echo 127.0.0.1)
+          echo "TEST_RUNNER_SERVER=$IP:6450" >> "$GITHUB_ENV"
+          echo "TEST_RUNNER_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
+          for i in $(seq 40); do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -u "opencode:$PASSWORD" "http://$IP:6450/api/health" || true)
+            [ "$CODE" = 200 ] && break; sleep 1
+          done
+          echo "health: $CODE"; [ "$CODE" = 200 ]
+      - name: Test on a simulated iPhone 11
+        run: |
+          set -o pipefail
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "import json,sys;print([r['identifier'] for r in json.load(sys.stdin)['runtimes'] if r['isAvailable'] and r['platform']=='iOS'][-1])")
+          ID=$(xcrun simctl create "Test iPhone" "iPhone 11" "$RUNTIME")
+          echo "$RUNTIME"
+          xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID" -b | tail -1
+          xcodebuild -project OpenCodePi.xcodeproj -scheme OpenCodePi -destination "id=$ID" \
+            -derivedDataPath build -resultBundlePath result.xcresult test | grep -vE '^\s+(cd|builtin|/Applications)|^$' | tail -150
+      - name: Collect screenshots
+        if: always()
+        run: xcrun xcresulttool export attachments --path result.xcresult --output-path shots || true
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: screenshots
+          path: |
+            shots
+            ~/server.log
+            ~/proxy.log

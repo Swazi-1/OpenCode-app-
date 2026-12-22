@@ -145,6 +145,11 @@ function outsideWorks() {
   const url = outsideUrl()
   if (!url || !url.startsWith("https://")) return Promise.resolve(false)
   if (Date.now() - reach.at < (reach.ok ? 60000 : 5000)) return Promise.resolve(reach.ok)
+  const check = checkOutside(url)
+  // It worked last time: don't let the phone wait, the new answer counts from the next start on.
+  return reach.ok ? Promise.resolve(true) : check
+}
+function checkOutside(url) {
   return new Promise((resolve) => {
     const done = (ok) => {
       reach.at = Date.now()
@@ -216,6 +221,17 @@ const SPEED_JS = `(() => {
 const LOOK_JS = `(() => {
   const KEY = "claude-look-on"
   const store = (on) => { try { on ? localStorage.setItem(KEY, "1") : localStorage.removeItem(KEY) } catch {} }
+  // Each phone or browser keeps its own theme choice. Until the Claude look has been drawn here once,
+  // choose it. After that the choice is the person's. OpenCode still asks before it runs the plugin.
+  const PICKED = "claude-look-picked", SETTINGS = "opencode.global.dat:rune.settings"
+  try {
+    if (!localStorage.getItem(PICKED)) {
+      const saved = JSON.parse(localStorage.getItem(SETTINGS) || "{}")
+      if (saved && typeof saved === "object" && !Array.isArray(saved) && saved.theme !== "claude-look:claude") {
+        localStorage.setItem(SETTINGS, JSON.stringify({ ...saved, theme: "claude-look:claude" }))
+      }
+    }
+  } catch {}
   let was = false
   try { was = localStorage.getItem(KEY) === "1" } catch {}
   const ready = () => document.querySelector('[aria-label="Claude look"]')
@@ -239,13 +255,13 @@ const LOOK_JS = `(() => {
   const start = performance.now()
   const timer = setInterval(() => {
     const now = performance.now()
-    if (!found && ready()) { found = now; store(true) }
+    if (!found && ready()) { found = now; store(true); try { localStorage.setItem(PICKED, "1") } catch {} }
     if (cover) {
       const tokens = innerWidth < 768 || [...document.querySelectorAll("button,[role=button]")].some((e) => (e.getAttribute("aria-label") || e.textContent.trim()) === "Tokens")
       // Gone once the look and the menu are there, or as soon as the page needs the person or takes too long.
       if (found && (now - found > 600 || (tokens && now - found > 80))) drop()
       else if (document.querySelector('[role=dialog],[role=alertdialog],input[type=password]:not([inert]),#status[data-kind=error]')) drop()
-      else if (shown && now - shown > 4000) { drop(); store(false) }
+      else if (shown && now - shown > 2500) { drop(); store(false) }
       else if (now - start > 60000) drop()
     }
     if (found && !cover || now - start > 60000) clearInterval(timer)
@@ -416,7 +432,10 @@ function proxy(req, res, { auth, setCookie }) {
         upRes.on("data", (d) => parts.push(d))
         upRes.on("error", () => res.destroy())
         return upRes.on("end", () => {
-          const body = Buffer.concat(parts).toString().replace("<title>", '<script src="/_app/look.js"></script>\n<script src="/_app/speed.js" async></script>\n<title>')
+          let html = Buffer.concat(parts).toString()
+          // iPhones fetch and unpack the 29 MB program twice when it is also announced up here.
+          if (/iPhone|iPad/.test(req.headers["user-agent"] || "")) html = html.replace(/<link rel="preload" href="app_bg\.wasm[^>]*>/, "")
+          const body = html.replace("<title>", '<script src="/_app/look.js"></script>\n<script src="/_app/speed.js" async></script>\n<title>')
           delete outHeaders.etag
           delete outHeaders["transfer-encoding"]
           outHeaders["content-length"] = Buffer.byteLength(body)

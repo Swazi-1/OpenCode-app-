@@ -18,6 +18,8 @@ final class PageModel: NSObject {
 
     @ObservationIgnored var server: Server?
     @ObservationIgnored private var job: Task<Void, Never>?
+    /// While the first check runs. A page that is already loading waits for its answer.
+    @ObservationIgnored private var checking = false
     @ObservationIgnored private var crashes: [Date] = []
     @ObservationIgnored private var downloads: [ObjectIdentifier: URL] = [:]
     @ObservationIgnored private var colorWatch: NSKeyValueObservation?
@@ -66,9 +68,16 @@ final class PageModel: NSObject {
                 return
             }
             state = .connecting
+            checking = true
+            defer { if !Task.isCancelled { checking = false } }
             do {
+                let early = await loadEarly()
                 let found = try await Connection.open(server, login: login, pass: pass)
-                await show(found)
+                if let early, found.url == current, found.cookies.first(where: { $0.name == Self.loginCookie })?.value == early, !earlyFailed {
+                    online = true
+                } else {
+                    await show(found)
+                }
                 // Get the outside key if there is none yet, or a changed outside address.
                 if found.url == server.home, let new = await Connection.pair(server.home, login: login, old: pass, name: UIDevice.current.model), new != pass {
                     Keychain.outside = new
@@ -81,9 +90,26 @@ final class PageModel: NSObject {
         }
     }
 
+    private static let loginCookie = "oc_webui"
+    @ObservationIgnored private var earlyFailed = false
+
+    /// Opens the encrypted page at once with the login from last time, while the server is still being
+    /// checked. Gives that login back, or nil if there is none yet.
+    private func loadEarly() async -> String? {
+        earlyFailed = false
+        guard let url = pass?.url, let host = url.host() else { return nil }
+        let cookies = await web.configuration.websiteDataStore.httpCookieStore.allCookies().filter { $0.domain == host }
+        guard !Task.isCancelled, cookies.contains(where: { $0.name == "__Host-oc_device" && $0.value == pass?.key }),
+              let login = cookies.first(where: { $0.name == Self.loginCookie }) else { return nil }
+        let target = Address.move(web.url, from: current, to: url)
+        current = url
+        web.load(URLRequest(url: target))
+        return login.value
+    }
+
     /// After a network change or on return to the app. Leaves the page alone while its address still works.
     func recheck() {
-        guard state != .connecting else { return }
+        guard state != .connecting, !checking else { return }
         guard state == .ready, let old = current else { return connect() }
         job?.cancel()
         job = Task {
@@ -200,6 +226,9 @@ private final class ClipboardBridge: NSObject, WKScriptMessageHandlerWithReply {
 // MARK: - Loading, links and files
 
 extension PageModel: WKNavigationDelegate, WKDownloadDelegate {
+    /// The page has its own loading outline, so show it as soon as it is there.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { state = .ready }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         state = .ready
         Task {
@@ -212,6 +241,11 @@ extension PageModel: WKNavigationDelegate, WKDownloadDelegate {
         let code = (error as NSError).code
         // A newer load replaced this one, or it became a download.
         if code == NSURLErrorCancelled || code == 102 { return }
+        // The check that is still running decides where to go instead.
+        if checking {
+            earlyFailed = true
+            return
+        }
         online = false
         state = .failed(error.localizedDescription)
     }

@@ -134,7 +134,8 @@ enum Connection {
 
     /// `key` is sent only to the encrypted outside address.
     static func check(_ base: URL, login: Login, key: String? = nil, timeout: TimeInterval) async throws -> Connected {
-        let url = base.appending(path: "api/health")
+        // Small, and refused without the right password.
+        let url = base.appending(path: "api/session").appending(queryItems: [.init(name: "limit", value: "1")])
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.setValue(login.header, forHTTPHeaderField: "Authorization")
         if let key, base.scheme == "https" { request.setValue(key, forHTTPHeaderField: deviceHeader) }

@@ -64,7 +64,7 @@ jobs:
           echo "TEST_RUNNER_SERVER=$IP:6450" >> "$GITHUB_ENV"
           echo "TEST_RUNNER_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
           for i in $(seq 40); do
-            CODE=$(curl -s -o /dev/null -w '%{http_code}' -u "opencode:$PASSWORD" "http://$IP:6450/api/health" || true)
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -u "opencode:$PASSWORD" "http://$IP:6450/api/session?limit=1" || true)
             [ "$CODE" = 200 ] && break; sleep 1
           done
           echo "health: $CODE"; [ "$CODE" = 200 ]

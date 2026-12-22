@@ -62,6 +62,11 @@ final class ConnectUITests: XCTestCase {
             sleep(2)
             shot("05-typed")
         }
+        // A long press must not select the hidden text layer.
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.35)).press(forDuration: 1.5)
+        sleep(1)
+        shot("05b-long-press")
+        XCTAssertFalse(app.menuItems["Look Up"].exists)
         // Closing and opening the app must not ask for the login again.
         app.terminate()
         app.launchArguments = []

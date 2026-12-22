@@ -28,6 +28,7 @@ final class PageModel: NSObject {
         config.allowsInlineMediaPlayback = true
         config.userContentController.addUserScript(WKUserScript(source: Self.clipboardScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.addScriptMessageHandler(ClipboardBridge(owner: self), contentWorld: .page, name: "clipboard")
+        config.userContentController.addUserScript(WKUserScript(source: Self.selectionScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -135,6 +136,19 @@ final class PageModel: NSObject {
     private func isOurs(_ url: URL) -> Bool {
         url.host() == current?.host() && url.port == current?.port && url.scheme == current?.scheme
     }
+
+    // MARK: Text selection
+
+    /// The page draws its own text and lays invisible text over it for VoiceOver. A long press would
+    /// select that hidden layer across the whole screen. Fields you type in stay selectable.
+    static let selectionScript = """
+    (() => {
+      const style = document.createElement("style");
+      style.textContent = "* { -webkit-user-select: none !important; -webkit-touch-callout: none !important; }"
+        + " input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: text !important; }";
+      (document.head || document.documentElement).append(style);
+    })();
+    """
 
     // MARK: Clipboard
 

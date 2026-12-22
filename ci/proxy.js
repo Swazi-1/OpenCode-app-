@@ -210,6 +210,48 @@ const SPEED_JS = `(() => {
   }, { capture: true, passive: true })
 })()
 `
+
+// OpenCode draws its own look first and loads the Claude look a moment later. This keeps the page's
+// loading outline up, in Claude's colours, until the claude-look plugin says that it is drawn.
+const LOOK_JS = `(() => {
+  const KEY = "claude-look-on"
+  const store = (on) => { try { on ? localStorage.setItem(KEY, "1") : localStorage.removeItem(KEY) } catch {} }
+  let was = false
+  try { was = localStorage.getItem(KEY) === "1" } catch {}
+  const ready = () => document.querySelector('[aria-label="Claude look"]')
+  let cover = null, shown = 0, found = 0
+  const drop = () => { cover?.remove(); cover = null }
+  if (was) {
+    const css = new CSSStyleSheet()
+    const dark = "--bg-deep:#1f1f1f;--bg-surface:#191919;--border:#303030", light = "--bg-deep:#f5f4ef;--bg-surface:#fdfcf9"
+    css.replaceSync(":root:root:root{" + light + "} @media (prefers-color-scheme:dark){:root:root:root:not([data-scheme=light]){" + dark + "}} :root:root:root[data-scheme=dark]{" + dark + "}")
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, css]
+    document.addEventListener("DOMContentLoaded", () => {
+      const outline = document.querySelector("#shell-skeleton")
+      if (!outline) return
+      cover = outline.cloneNode(true)
+      cover.id = "claude-cover"
+      cover.style.cssText = "position:fixed;inset:0;z-index:3;box-sizing:border-box;display:flex;background:var(--bg-deep);pointer-events:none;user-select:none;padding:" + getComputedStyle(outline).padding
+      document.body.append(cover)
+    }, { once: true })
+  }
+  document.addEventListener("runepresent", () => { shown = performance.now() }, { once: true })
+  const start = performance.now()
+  const timer = setInterval(() => {
+    const now = performance.now()
+    if (!found && ready()) { found = now; store(true) }
+    if (cover) {
+      const tokens = innerWidth < 768 || [...document.querySelectorAll("button,[role=button]")].some((e) => (e.getAttribute("aria-label") || e.textContent.trim()) === "Tokens")
+      // Gone once the look and the menu are there, or as soon as the page needs the person or takes too long.
+      if (found && (now - found > 600 || (tokens && now - found > 80))) drop()
+      else if (document.querySelector('[role=dialog],[role=alertdialog],input[type=password]:not([inert]),#status[data-kind=error]')) drop()
+      else if (shown && now - shown > 4000) { drop(); store(false) }
+      else if (now - start > 60000) drop()
+    }
+    if (found && !cover || now - start > 60000) clearInterval(timer)
+  }, 40)
+})()
+`
 let speedLines = 0
 function speed(req, res) {
   let text = ""
@@ -230,9 +272,9 @@ function speed(req, res) {
     reply(res, 200, {})
   })
 }
-function speedScript(res) {
+function pageScript(res, text) {
   res.writeHead(200, { "content-type": MIME[".js"], "cache-control": "no-cache", "x-content-type-options": "nosniff" })
-  res.end(SPEED_JS)
+  res.end(text)
 }
 
 // Wrong passwords: 10 in 15 minutes, then nobody can try for a while.
@@ -374,7 +416,7 @@ function proxy(req, res, { auth, setCookie }) {
         upRes.on("data", (d) => parts.push(d))
         upRes.on("error", () => res.destroy())
         return upRes.on("end", () => {
-          const body = Buffer.concat(parts).toString().replace("<title>", '<script src="/_app/speed.js" async></script>\n<title>')
+          const body = Buffer.concat(parts).toString().replace("<title>", '<script src="/_app/look.js"></script>\n<script src="/_app/speed.js" async></script>\n<title>')
           delete outHeaders.etag
           delete outHeaders["transfer-encoding"]
           outHeaders["content-length"] = Buffer.byteLength(body)
@@ -405,7 +447,8 @@ async function handle(req, res) {
     res.writeHead(400)
     return res.end()
   }
-  if (url.pathname === "/_app/speed.js") return speedScript(res)
+  if (url.pathname === "/_app/speed.js") return pageScript(res, SPEED_JS)
+  if (url.pathname === "/_app/look.js") return pageScript(res, LOOK_JS)
   if (url.pathname === "/_app/speed" && req.method === "POST" && sessions[cookieToken(req)]) return speed(req, res)
   if (url.pathname.startsWith("/_app/")) return appRequest(req, res, url)
   if (isApi(url.pathname)) {
@@ -434,7 +477,8 @@ async function handleOutside(req, res) {
   } catch {}
   if (device) {
     delete sent[device.id]
-    if (url?.pathname === "/_app/speed.js") return speedScript(res)
+    if (url?.pathname === "/_app/speed.js") return pageScript(res, SPEED_JS)
+    if (url?.pathname === "/_app/look.js") return pageScript(res, LOOK_JS)
     if (url?.pathname === "/_app/speed" && req.method === "POST" && sessions[cookieToken(req)]) return speed(req, res)
   }
   if (!device || !url || url.pathname.startsWith("/_app/")) return notFound(res)

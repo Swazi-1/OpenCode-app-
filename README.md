@@ -17,7 +17,12 @@ Every push builds `OpenCodePi.ipa` (Actions → Build → Artifacts). It is not 
 install it with a tool that signs it with your own Apple ID, such as Sideloadly.
 A free Apple ID needs the app renewed every 7 days.
 
-## Away from home
+## Encrypted, at home too
+
+The app uses your https address wherever you are. iOS lets a page draw with the graphics chip
+only over https, and without it long chats stutter. If the internet is down, the app uses the
+plain home address. The menu shows "Fast drawing: on" when the graphics chip is in use.
+
 
 `ci/proxy.js` sits in front of OpenCode and has two doors:
 

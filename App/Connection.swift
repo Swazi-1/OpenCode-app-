@@ -219,8 +219,11 @@ enum Connection {
         return answer.proof == pass.proof(for: nonce)
     }
 
-    /// Home when it is really home, otherwise the outside address.
-    static func open(_ server: Server, login: Login, pass: OutsidePass?) async throws -> Connected {
+    /// The encrypted address first, also at home: iOS lets a page use the graphics chip only over
+    /// https. Without it the page is drawn by the processor, and long chats stutter.
+    /// The plain home address is the way in while the internet is down. A page that is open there
+    /// stays there while it works, so it doesn't jump back and forth.
+    static func open(_ server: Server, login: Login, pass: OutsidePass?, current: URL? = nil, homeToo: Bool = true) async throws -> Connected {
         guard let pass else {
             do {
                 return try await check(server.home, login: login, timeout: 15)
@@ -228,9 +231,31 @@ enum Connection {
                 throw await onWifi() ? ConnectError.unreachable(local: true) : ConnectError.awayNotReady
             }
         }
-        if await isHome(server.home, pass: pass) { return try await check(server.home, login: login, timeout: 15) }
-        guard let away = pass.url else { throw ConnectError.unreachable(local: true) }
-        return try await check(away, login: login, key: pass.key, timeout: 15)
+        var secure: ((TimeInterval) async throws -> Connected)?
+        if let url = pass.url {
+            secure = { timeout in try await check(url, login: login, key: pass.key, timeout: timeout) }
+        }
+        return try await choose(stay: current == server.home, secure: secure, home: {
+            guard homeToo, await isHome(server.home, pass: pass) else { return nil }
+            return try await check(server.home, login: login, timeout: 15)
+        })
+    }
+
+    /// `home` gives nil when the server there isn't ours.
+    static func choose(stay: Bool, secure: ((TimeInterval) async throws -> Connected)?, home: () async throws -> Connected?) async throws -> Connected {
+        if stay, let found = try await home() { return found }
+        guard let secure else {
+            if !stay, let found = try await home() { return found }
+            throw ConnectError.unreachable(local: true)
+        }
+        do {
+            return try await secure(6)
+        } catch let error as ConnectError where error != .wrongPassword && error != .locked {
+            if !stay, let found = try await home() { return found }
+            // Not at home, so a slow mobile network gets more time.
+            guard case .unreachable = error else { throw error }
+            return try await secure(15)
+        }
     }
 
     private static func onWifi() async -> Bool {

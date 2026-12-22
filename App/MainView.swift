@@ -61,12 +61,13 @@ struct MainView: View {
     private var bar: some View {
         HStack(spacing: 6) {
             Circle().fill(page.online ? .green : .orange).frame(width: 7, height: 7)
-            Text(page.online ? (page.away ? "Away · encrypted" : page.current?.host() ?? "OpenCode") : "Reconnecting…")
+            Text(page.online ? (page.secure ? "Connected · encrypted" : page.current?.host() ?? "OpenCode") : "Reconnecting…")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer()
             Menu {
+                if let fast = page.fast { Text(fast ? "Fast drawing: on" : "Fast drawing: off") }
                 Button("Reload page", systemImage: "arrow.clockwise") { page.connect() }
                 Button("Change server", systemImage: "server.rack") { editing = true }
                 Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { confirmForget = true }

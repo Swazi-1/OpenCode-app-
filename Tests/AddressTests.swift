@@ -77,4 +77,52 @@ final class AddressTests: XCTestCase {
         Keychain.clear()
         XCTAssertNil(Keychain.outside)
     }
+
+    // MARK: Which address
+
+    private let homeURL = Connected(url: URL(string: "http://192.168.2.148:645/")!, cookies: [])
+    private let secureURL = Connected(url: URL(string: "https://pi.example.com/")!, cookies: [])
+
+    func testEncryptedAddressFirst() async throws {
+        let found = try await Connection.choose(stay: false, secure: { _ in self.secureURL }, home: { self.homeURL })
+        XCTAssertEqual(found.url, secureURL.url)
+    }
+
+    func testHomeWhenInternetIsDownOrKeyWasRemoved() async throws {
+        for problem in [ConnectError.unreachable(local: false), .awayRefused, .serverDown, .notOpenCode] {
+            let found = try await Connection.choose(stay: false, secure: { _ in throw problem }, home: { self.homeURL })
+            XCTAssertEqual(found.url, homeURL.url)
+        }
+        let old = try await Connection.choose(stay: false, secure: nil, home: { self.homeURL })
+        XCTAssertEqual(old.url, homeURL.url)
+    }
+
+    func testOpenHomePageStaysThere() async throws {
+        let found = try await Connection.choose(stay: true, secure: { _ in self.secureURL }, home: { self.homeURL })
+        XCTAssertEqual(found.url, homeURL.url)
+        let left = try await Connection.choose(stay: true, secure: { _ in self.secureURL }, home: { nil })
+        XCTAssertEqual(left.url, secureURL.url)
+    }
+
+    func testSlowMobileNetworkGetsMoreTime() async throws {
+        let found = try await Connection.choose(stay: false, secure: {
+            if $0 < 10 { throw ConnectError.unreachable(local: false) }
+            return self.secureURL
+        }, home: { nil })
+        XCTAssertEqual(found.url, secureURL.url)
+    }
+
+    func testWrongPasswordIsNotTriedTwice() async {
+        do {
+            _ = try await Connection.choose(stay: false, secure: { _ in throw ConnectError.wrongPassword }, home: { XCTFail("asked home"); return nil })
+            XCTFail("should fail")
+        } catch { XCTAssertEqual(error as? ConnectError, .wrongPassword) }
+    }
+
+    func testRefusedAwayFromHomeSaysSo() async {
+        do {
+            _ = try await Connection.choose(stay: false, secure: { _ in throw ConnectError.awayRefused }, home: { nil })
+            XCTFail("should fail")
+        } catch { XCTAssertEqual(error as? ConnectError, .awayRefused) }
+    }
 }

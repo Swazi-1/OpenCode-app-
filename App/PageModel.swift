@@ -43,8 +43,11 @@ final class PageModel: NSObject {
         return web
     }()
 
-    /// Connected through the outside address.
-    var away: Bool { current != nil && current == pass?.url }
+    /// Whether the page can draw with the graphics chip. nil until known.
+    private(set) var fast: Bool?
+
+    /// Connected through the encrypted address.
+    var secure: Bool { current != nil && current == pass?.url }
 
     private var pass: OutsidePass? { Keychain.outside }
 
@@ -85,9 +88,12 @@ final class PageModel: NSObject {
         job?.cancel()
         job = Task {
             guard let server, let login else { return }
-            var pause = 1.0
+            var pause = 1.0, tries = 0
             while !Task.isCancelled {
-                if let found = try? await Connection.open(server, login: login, pass: pass) {
+                // A short gap in the network is no reason to move an encrypted page to the slow home address.
+                let homeToo = old != pass?.url || tries >= 3
+                tries += 1
+                if let found = try? await Connection.open(server, login: login, pass: pass, current: old, homeToo: homeToo) {
                     if found.url == old { online = true } else { await show(found) }
                     return
                 }
@@ -196,6 +202,10 @@ private final class ClipboardBridge: NSObject, WKScriptMessageHandlerWithReply {
 extension PageModel: WKNavigationDelegate, WKDownloadDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         state = .ready
+        Task {
+            let script = "try { return !!(await navigator.gpu?.requestAdapter()) } catch { return false }"
+            fast = try? await webView.callAsyncJavaScript(script, contentWorld: .page) as? Bool
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

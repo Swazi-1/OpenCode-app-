@@ -11,13 +11,18 @@ concurrency:
   cancel-in-progress: true
 jobs:
   ipa:
-    # Uses this Mac's default Xcode 26.
-    runs-on: macos-26
-    timeout-minutes: 25
+    # The Apple chip Macs (macos-26, macos-15) often had none free. The Intel ones have the same Xcode 26.
+    runs-on: macos-26-intel
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - run: command -v xcodegen || brew install xcodegen
-      - run: xcodegen
+      - name: Make the Xcode project
+        # Homebrew has no ready-made XcodeGen for Intel Macs.
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen"
       - name: Build for iPhone (signed later, with your own Apple ID)
         run: |
           set -o pipefail

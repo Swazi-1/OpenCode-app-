@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   ipa:
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
@@ -43,7 +43,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: node --test ci/door.test.mjs
   test:
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5

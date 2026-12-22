@@ -32,6 +32,10 @@ plain home address. The menu shows "Fast drawing: on" when the graphics chip is 
   only paired phones. Everyone else gets "Not Found", without a login page. A paired
   phone still needs the password.
 
+While the https address works, the home door sends paired phones there too, because pages draw
+much faster over https. It also writes start and scroll speeds to `~/.opencode/speed.log`
+(numbers only, no chat text).
+
 Put your https address in `~/.opencode/outside-url`. List phones with
 `node webui-server.js devices`, lock one out with `node webui-server.js devices remove <id>`.
 Tests: `node --test ci/door.test.mjs`.

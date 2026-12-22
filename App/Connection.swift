@@ -212,7 +212,7 @@ enum Connection {
     /// So the server must prove who it is before it gets the password.
     static func isHome(_ base: URL, pass: OutsidePass) async -> Bool {
         let nonce = (0..<32).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max)) }.joined()
-        let url = base.appending(path: "_app/hello").appending(queryItems: [.init(name: "id", value: pass.id), .init(name: "nonce", value: nonce)])
+        let url = base.appending(path: "_app/hello").appending(queryItems: [.init(name: "id", value: pass.id), .init(name: "nonce", value: nonce), .init(name: "plain", value: "1")])
         struct Answer: Decodable { var proof: String }
         guard let (data, _) = try? await session.data(for: URLRequest(url: url, timeoutInterval: 3)),
               let answer = try? JSONDecoder().decode(Answer.self, from: data) else { return false }

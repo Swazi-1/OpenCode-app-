@@ -2,6 +2,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import http from "node:http"
+import https from "node:https"
 import net from "node:net"
 import fs from "node:fs"
 import os from "node:os"
@@ -12,22 +13,31 @@ import { spawn, spawnSync } from "node:child_process"
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "door-"))
 fs.mkdirSync(path.join(dir, ".opencode"))
 fs.writeFileSync(path.join(dir, ".opencode", "outside-url"), "https://pi.example/\n")
+// Stands in for the web server in front of the outside door.
+const made = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "k.pem", "-out", "c.pem", "-days", "2", "-subj", "/CN=pi", "-addext", "subjectAltName=IP:127.0.0.1"], { cwd: dir, env: { ...process.env, MSYS_NO_PATHCONV: "1" } })
+assert.equal(made.status, 0, String(made.stderr))
+const front = https.createServer({ key: fs.readFileSync(path.join(dir, "k.pem")), cert: fs.readFileSync(path.join(dir, "c.pem")) }, (req, res) => { res.writeHead(404); res.end("Not Found") })
+await new Promise((ok) => front.listen(17456, "127.0.0.1", ok))
 const file = path.join(import.meta.dirname, "proxy.js")
 const good = "Basic " + Buffer.from("opencode:right").toString("base64")
 const bad = "Basic " + Buffer.from("opencode:wrong").toString("base64")
 let last
 const stub = http.createServer((req, res) => {
   last = req.headers
+  if (req.url === "/" || req.url.startsWith("/?")) {
+    res.writeHead(200, { "content-type": "text/html", etag: "x" })
+    return res.end("<html><title>OpenCode</title>")
+  }
   const open = !/^\/(api|auth)/.test(req.url)
   res.writeHead(open || req.headers.authorization === good ? 200 : 401, { "content-type": "application/json" })
   res.end("{}")
 })
 stub.on("upgrade", (req, s) => { last = req.headers; s.end("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n") })
 await new Promise((ok) => stub.listen(17460, "127.0.0.1", ok))
-const env = { ...process.env, HOME: dir, OPENCODE_UPSTREAM: "http://127.0.0.1:17460", OPENCODE_WEBUI_PORT: "17450", OPENCODE_WEBUI_HOST: "127.0.0.1", OPENCODE_OUTSIDE_PORT: "17455" }
+const env = { ...process.env, HOME: dir, OPENCODE_UPSTREAM: "http://127.0.0.1:17460", OPENCODE_WEBUI_PORT: "17450", OPENCODE_WEBUI_HOST: "127.0.0.1", OPENCODE_OUTSIDE_PORT: "17455", NODE_EXTRA_CA_CERTS: path.join(dir, "c.pem") }
 const child = spawn(process.execPath, [file], { env, stdio: ["ignore", "pipe", "inherit"] })
 await new Promise((ok) => child.stdout.once("data", ok))
-test.after(() => { child.kill(); stub.close(); stub.closeAllConnections() })
+test.after(() => { child.kill(); front.close(); front.closeAllConnections(); stub.close(); stub.closeAllConnections() })
 
 const call = (port, url, headers = {}, method = "GET") =>
   new Promise((ok, no) => {
@@ -93,6 +103,39 @@ test("paired phone gets in, but still needs the password", async () => {
   assert.ok(!JSON.stringify(last).includes(key))
   assert.match(await socket(`Cookie: __Host-oc_device=${key}\r\n`), /404/)
   assert.equal((await out("/_app/pair", { ...h, authorization: good }, "POST")).status, 404)
+})
+test("a phone at home is sent to the encrypted address, unless that fails", async () => {
+  const nonce = "cd".repeat(16), hello = `/_app/hello?id=${id}&nonce=${nonce}`
+  const url = path.join(dir, ".opencode", "outside-url"), before = fs.readFileSync(url)
+  fs.writeFileSync(url, "https://127.0.0.1:17456/")
+  await new Promise((ok) => setTimeout(ok, 5100))
+  assert.equal((await home(hello)).status, 404)
+  assert.equal((await home(hello + "&plain=1")).status, 200, "the app says the outside address failed")
+  // It arrives there, so the next time it is sent there again.
+  assert.equal((await out("/", { "x-opencode-device": key })).status, 200)
+  assert.equal((await home(hello)).status, 404)
+  // It never arrives: after a while it is let in at home.
+  await new Promise((ok) => setTimeout(ok, 8100))
+  assert.equal((await home(hello)).status, 200)
+  assert.equal((await home(hello)).status, 200)
+  fs.writeFileSync(url, before)
+})
+test("versioned files stay on the phone, everything else is checked", async () => {
+  for (const [url, keep] of [["/app.wasm?v=482a0fcaea30", true], ["/app.wasm", false], ["/api/x?v=482a0fcaea30", false], ["/?v=482a0fcaea30", false]]) {
+    const r = await home(url, { authorization: good })
+    assert.equal(/immutable/.test(r.headers["cache-control"] || ""), keep, url)
+  }
+})
+test("speed numbers only from a logged-in page", async () => {
+  const page = await home("/?session=x")
+  assert.match(page.text, /speed\.js/)
+  assert.equal(page.headers.etag, undefined)
+  assert.equal(Number(page.headers["content-length"]), page.text.length)
+  assert.equal((await out("/_app/speed.js")).status, 404)
+  assert.equal((await home("/_app/speed", {}, "POST")).status, 404)
+  assert.equal((await out("/_app/speed", { "x-opencode-device": key }, "POST")).status, 404)
+  const cookie = (await home("/api/x", { authorization: good })).headers["set-cookie"][0].split(";")[0]
+  assert.equal((await home("/_app/speed", { cookie }, "POST")).status, 400)
 })
 test("home still works as before", async () => {
   assert.equal((await home("/")).status, 200)

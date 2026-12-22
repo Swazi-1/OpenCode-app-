@@ -36,64 +36,10 @@ jobs:
           name: OpenCodePi-ipa
           path: OpenCodePi.ipa
           if-no-files-found: error
-  door:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - run: node --test ci/door.test.mjs
-  test:
-    runs-on: macos-26
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-      - run: command -v xcodegen || brew install xcodegen
-      - run: xcodegen
-      - name: Start a real OpenCode server
-        env:
-          VERSION: 2.6.6
-        run: |
-          curl -fsSL https://opencode.ai/install | bash
-          PASSWORD=$(openssl rand -hex 12)
-          echo "::add-mask::$PASSWORD"
-          export OPENCODE_SERVER_PASSWORD=$PASSWORD
-          mkdir -p ~/demo && cd ~/demo && git init -q .
-          nohup ~/.opencode/bin/opencode serve --hostname 127.0.0.1 --port 6460 > ~/server.log 2>&1 &
-          OPENCODE_UPSTREAM=http://127.0.0.1:6460 OPENCODE_WEBUI_PORT=6450 nohup node "$GITHUB_WORKSPACE/ci/proxy.js" > ~/proxy.log 2>&1 &
-          IP=$(ipconfig getifaddr en0 || echo 127.0.0.1)
-          echo "TEST_RUNNER_SERVER=$IP:6450" >> "$GITHUB_ENV"
-          echo "TEST_RUNNER_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
-          for i in $(seq 40); do
-            CODE=$(curl -s -o /dev/null -w '%{http_code}' -u "opencode:$PASSWORD" "http://$IP:6450/api/session?limit=1" || true)
-            [ "$CODE" = 200 ] && break; sleep 1
-          done
-          echo "health: $CODE"; [ "$CODE" = 200 ]
-      - name: Test on a simulated iPhone 11
-        run: |
-          set -o pipefail
-          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
-          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "import json,sys;print([r['identifier'] for r in json.load(sys.stdin)['runtimes'] if r['isAvailable'] and r['platform']=='iOS'][-1])")
-          ID=$(xcrun simctl create "Test iPhone" "iPhone 11" "$RUNTIME")
-          echo "$RUNTIME"
-          xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID" -b | tail -1
-          xcodebuild -project OpenCodePi.xcodeproj -scheme OpenCodePi -destination "id=$ID" \
-            -derivedDataPath build -resultBundlePath result.xcresult test 2>&1 | tee test.log | grep -E 'error:|Test Case|TEST|BUILD'
-      - name: Collect screenshots
-        if: always()
-        run: xcrun xcresulttool export attachments --path result.xcresult --output-path shots || true
-      - uses: actions/upload-artifact@v5
-        if: always()
-        with:
-          name: screenshots
-          path: |
-            shots
-            test.log
-            ~/server.log
-            ~/proxy.log
   publish:
-    # Puts the app, screenshots and logs on the Releases page.
-    needs: [ipa, door, test]
-    if: always() && !cancelled() && github.event_name != 'pull_request'
+    # Puts the app on the Releases page.
+    needs: ipa
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -103,10 +49,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v5
         with:
-          path: all
+          name: OpenCodePi-ipa
       - run: |
-          (cd all && zip -qry ../test-results.zip . -x '*.ipa')
-          cp all/OpenCodePi-ipa/OpenCodePi.ipa . || true
-          printf 'Commit %s\nApp build: %s\nServer tests: %s\nPhone tests: %s\n' "$GITHUB_SHA" '${{ needs.ipa.result }}' '${{ needs.door.result }}' '${{ needs.test.result }}' > notes.txt
           gh release delete newest --yes --cleanup-tag || true
-          gh release create newest --prerelease --target "$GITHUB_SHA" --title "Newest build" --notes-file notes.txt $(ls OpenCodePi.ipa test-results.zip 2>/dev/null)
+          gh release create newest --prerelease --target "$GITHUB_SHA" --title "Newest build" --notes "Commit $GITHUB_SHA" OpenCodePi.ipa

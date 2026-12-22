@@ -4,6 +4,7 @@
 // Basic login this proxy hands the browser a long-lived cookie and adds the credential
 // upstream itself, so the browser does not ask again after it is closed and reopened.
 const http = require("http")
+const https = require("https")
 const fs = require("fs")
 const path = require("path")
 const crypto = require("crypto")
@@ -135,6 +136,105 @@ function atHome(req) {
   const ip = (req.socket.remoteAddress || "").replace(/^::ffff:/, "")
   return /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip) || ip === "::1" || /^(fe80|f[cd])/i.test(ip)
 }
+// Browsers let a page use the graphics chip only over https. Over http the processor draws it, and
+// a phone manages about 8 pictures a second. So while the outside address works, a paired phone at
+// home is sent there too: this door doesn't say "I'm home", and the app takes the other one.
+// `?plain=1` means the app already tried that address and it failed.
+const reach = { at: 0, ok: false }
+function outsideWorks() {
+  const url = outsideUrl()
+  if (!url || !url.startsWith("https://")) return Promise.resolve(false)
+  if (Date.now() - reach.at < (reach.ok ? 60000 : 5000)) return Promise.resolve(reach.ok)
+  return new Promise((resolve) => {
+    const done = (ok) => {
+      reach.at = Date.now()
+      reach.ok = ok
+      resolve(ok)
+    }
+    // Without a key our own outside door answers exactly this.
+    const check = https.get(url, { agent: false, timeout: 2000 }, (up) => {
+      let text = ""
+      up.on("data", (d) => (text += String(d).slice(0, 100)))
+      up.on("end", () => done(up.statusCode === 404 && text === "Not Found"))
+    })
+    check.on("timeout", () => check.destroy(new Error("slow")))
+    check.on("error", () => done(false))
+  })
+}
+// id -> when it was sent to the outside address and has not shown up there yet
+const sent = {}
+const plainUntil = {}
+async function sendOutside(id) {
+  const now = Date.now()
+  if (plainUntil[id] > now) return false
+  // Sent there before but never arrived: something is in the way for this phone, so let it in here.
+  if (sent[id] && now - sent[id] > 8000) {
+    delete sent[id]
+    plainUntil[id] = now + 10 * 60 * 1000
+    return false
+  }
+  if (!(await outsideWorks())) return false
+  sent[id] ||= now
+  return true
+}
+
+// How fast the page is on the phone, written to a small file here. No chat text, no names.
+const SPEED_FILE = path.join(process.env.HOME, ".opencode", "speed.log")
+const SPEED_JS = `(() => {
+  const send = (kind, data) => navigator.sendBeacon("/_app/speed", JSON.stringify({ kind, secure: isSecureContext, ...data }))
+  const ms = Math.round
+  let shown = 0
+  document.addEventListener("runepresent", () => { shown = performance.now() }, { once: true })
+  addEventListener("load", () => setTimeout(async () => {
+    let gpu = false
+    try { gpu = !!(await navigator.gpu?.requestAdapter()) } catch {}
+    const files = performance.getEntriesByType("resource").map((e) => ({
+      name: new URL(e.name).pathname.replace(/[a-z]{3}_[A-Za-z0-9]{12,}/g, "ID").slice(-60), start: ms(e.startTime), first: ms(e.responseStart), end: ms(e.responseEnd), sent: e.transferSize, size: e.decodedBodySize }))
+    const nav = performance.getEntriesByType("navigation")[0]
+    send("start", { gpu, shown: ms(shown), html: ms(nav?.responseEnd || 0), count: files.length, slow: files.sort((a, b) => (b.end - b.start) - (a.end - a.start)).slice(0, 25) })
+  }, 8000), { once: true })
+  let last = 0, gaps = [], until = 0
+  const tick = (t) => {
+    if (last) gaps.push(t - last)
+    last = t
+    if (performance.now() < until) return requestAnimationFrame(tick)
+    const all = gaps.sort((a, b) => a - b), sum = all.reduce((a, b) => a + b, 0)
+    gaps = []; last = 0; until = 0
+    if (all.length > 5) send("scroll", { fps: ms(all.length * 1000 / sum), middle: ms(all[all.length >> 1]), slowest: ms(all.at(-1)), ms: ms(sum) })
+  }
+  addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "touch") return
+    const running = until
+    until = performance.now() + 500
+    if (!running) requestAnimationFrame(tick)
+  }, { capture: true, passive: true })
+})()
+`
+let speedLines = 0
+function speed(req, res) {
+  let text = ""
+  req.on("data", (d) => {
+    text += d
+    if (text.length > 16384) req.destroy()
+  })
+  req.on("end", () => {
+    let data
+    try {
+      data = JSON.parse(text)
+    } catch {
+      return reply(res, 400, {})
+    }
+    // Starts over once it gets long.
+    const flag = speedLines++ % 2000 ? "a" : "w"
+    fs.writeFile(SPEED_FILE, JSON.stringify({ at: new Date().toISOString(), ...data }) + "\n", { flag, mode: 0o600 }, () => {})
+    reply(res, 200, {})
+  })
+}
+function speedScript(res) {
+  res.writeHead(200, { "content-type": MIME[".js"], "cache-control": "no-cache", "x-content-type-options": "nosniff" })
+  res.end(SPEED_JS)
+}
+
 // Wrong passwords: 10 in 15 minutes, then nobody can try for a while.
 const LIMIT = 10
 const WINDOW = 15 * 60 * 1000
@@ -154,6 +254,7 @@ async function appRequest(req, res, url) {
     const nonce = url.searchParams.get("nonce") || ""
     const list = loadDevices()
     if (!Object.hasOwn(list, id) || !/^[0-9a-f]{32,128}$/.test(nonce)) return reply(res, 404, {})
+    if (!url.searchParams.has("plain") && (await sendOutside(id))) return reply(res, 404, {})
     return reply(res, 200, { proof: crypto.createHmac("sha256", list[id].hash).update("opencode-home:" + nonce).digest("hex") })
   }
   if (url.pathname === "/_app/pair" && req.method === "POST") {
@@ -256,11 +357,31 @@ function serveStatic(req, res) {
 function proxy(req, res, { auth, setCookie }) {
   const headers = { ...req.headers, host: upstream.host }
   if (auth) headers.authorization = auth
+  const page = req.method === "GET" && /^\/(\?|$)/.test(req.url)
+  // Files with their version in the address never change, so the phone needn't ask again.
+  const versioned = !page && req.method === "GET" && !isApi(req.url.split("?")[0]) && /[?&]v=[0-9a-f]{8,}(&|$)/.test(req.url)
+  if (page) for (const name of ["accept-encoding", "if-none-match", "if-modified-since"]) delete headers[name]
   const up = http.request(
     { hostname: upstream.hostname, port: upstream.port, path: req.url, method: req.method, headers },
     (upRes) => {
       const outHeaders = { ...upRes.headers }
       if (setCookie) outHeaders["set-cookie"] = [].concat(setCookie)
+      if (versioned && [200, 304].includes(upRes.statusCode) && !upRes.headers["x-opencode-build-mismatch"]) {
+        outHeaders["cache-control"] = "private, max-age=31536000, immutable"
+      }
+      if (page && upRes.statusCode === 200 && /text\/html/.test(upRes.headers["content-type"] || "")) {
+        const parts = []
+        upRes.on("data", (d) => parts.push(d))
+        upRes.on("error", () => res.destroy())
+        return upRes.on("end", () => {
+          const body = Buffer.concat(parts).toString().replace("<title>", '<script src="/_app/speed.js" async></script>\n<title>')
+          delete outHeaders.etag
+          delete outHeaders["transfer-encoding"]
+          outHeaders["content-length"] = Buffer.byteLength(body)
+          res.writeHead(200, outHeaders)
+          res.end(body)
+        })
+      }
       res.writeHead(upRes.statusCode, outHeaders)
       upRes.pipe(res)
     },
@@ -284,6 +405,8 @@ async function handle(req, res) {
     res.writeHead(400)
     return res.end()
   }
+  if (url.pathname === "/_app/speed.js") return speedScript(res)
+  if (url.pathname === "/_app/speed" && req.method === "POST" && sessions[cookieToken(req)]) return speed(req, res)
   if (url.pathname.startsWith("/_app/")) return appRequest(req, res, url)
   if (isApi(url.pathname)) {
     let session
@@ -309,6 +432,11 @@ async function handleOutside(req, res) {
   try {
     url = new URL(req.url, "http://local")
   } catch {}
+  if (device) {
+    delete sent[device.id]
+    if (url?.pathname === "/_app/speed.js") return speedScript(res)
+    if (url?.pathname === "/_app/speed" && req.method === "POST" && sessions[cookieToken(req)]) return speed(req, res)
+  }
   if (!device || !url || url.pathname.startsWith("/_app/")) return notFound(res)
   const fromHeader = Boolean(req.headers[DEVICE_HEADER])
   hideDevice(req)

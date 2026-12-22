@@ -17,8 +17,16 @@ struct MainView: View {
                 PageView(model: page)
                     .opacity(page.state == .ready ? 1 : 0)
                     .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
+                if let picture = page.picture {
+                    Image(uiImage: picture)
+                        .resizable()
+                        .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 switch page.state {
                 case .ready: EmptyView()
+                case .connecting where page.picture != nil: EmptyView()
                 case .connecting:
                     ProgressView("Connecting…").accessibilityIdentifier("connecting")
                 case let .failed(message):
@@ -35,7 +43,7 @@ struct MainView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(uiColor: page.color ?? .systemBackground).ignoresSafeArea())
-        .preferredColorScheme(page.state == .ready ? page.scheme : nil)
+        .preferredColorScheme(page.state == .ready || page.picture != nil ? page.scheme : nil)
         .sheet(isPresented: $editing, onDismiss: { if page.state != .ready { page.connect() } }) { ConnectView(editing: server) }
         .sheet(item: $page.shared) { ShareSheet(url: $0.url) }
         .confirmationDialog("Sign out and forget this server?", isPresented: $confirmForget, titleVisibility: .visible) {
@@ -48,6 +56,7 @@ struct MainView: View {
         }
         .task {
             page.server = server
+            page.showLastLook()
             page.connect()
             var first = true
             for await path in NetworkChanges.paths() {
@@ -55,7 +64,10 @@ struct MainView: View {
                 first = false
             }
         }
-        .onChange(of: phase) { _, now in if now == .active { page.recheck() } }
+        .onChange(of: phase) { old, now in
+            if now == .active { page.recheck() }
+            if old == .active, now == .inactive { page.saveLook() }
+        }
     }
 
     private var bar: some View {

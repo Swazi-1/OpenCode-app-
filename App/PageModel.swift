@@ -15,6 +15,8 @@ final class PageModel: NSObject {
     private(set) var color: UIColor?
     private(set) var scheme: ColorScheme?
     var shared: Shared?
+    /// The last look, on top of the page until the page is drawn.
+    private(set) var picture: UIImage?
 
     @ObservationIgnored var server: Server?
     @ObservationIgnored private var job: Task<Void, Never>?
@@ -56,6 +58,43 @@ final class PageModel: NSObject {
     private var login: Login? {
         guard let server, let password = Keychain.password else { return nil }
         return Login(username: server.username, password: password)
+    }
+
+    // MARK: The last look
+
+    /// Once, when the app starts.
+    func showLastLook() {
+        guard web.url == nil, let last = LastLook.picture else { return }
+        picture = last
+        if let color = LastLook.color { take(color) }
+        Task {
+            // Gone as soon as the page is drawn, and never in the way for long.
+            let script = "return !!document.querySelector('[aria-label=\"Claude look\"]') && !document.querySelector('#claude-cover')"
+            for _ in 0..<50 {
+                try? await Task.sleep(for: .milliseconds(100))
+                if case .failed = state { break }
+                // The page asks something, for example to enable a plugin: that must be seen.
+                let asks = "return !!document.querySelector('[role=dialog],[role=alertdialog]')"
+                if state == .ready, await says(script) { break }
+                if state == .ready, await says(asks) { break }
+            }
+            // The greeting and the chat come a moment after the colours.
+            try? await Task.sleep(for: .milliseconds(250))
+            picture = nil
+        }
+    }
+
+    private func says(_ script: String) async -> Bool {
+        (try? await web.callAsyncJavaScript(script, contentWorld: .page) as? Bool) ?? false
+    }
+
+    /// When the app is left.
+    func saveLook() {
+        guard state == .ready, picture == nil, !checking, web.window != nil, web.bounds.width > 0 else { return }
+        let image = UIGraphicsImageRenderer(bounds: web.bounds).image { _ in
+            _ = web.drawHierarchy(in: web.bounds, afterScreenUpdates: false)
+        }
+        LastLook.save(image, page: web.url, color: color)
     }
 
     // MARK: Connecting
@@ -101,7 +140,9 @@ final class PageModel: NSObject {
         let cookies = await web.configuration.websiteDataStore.httpCookieStore.allCookies().filter { $0.domain == host }
         guard !Task.isCancelled, cookies.contains(where: { $0.name == "__Host-oc_device" && $0.value == pass?.key }),
               let login = cookies.first(where: { $0.name == Self.loginCookie }) else { return nil }
-        let target = Address.move(web.url, from: current, to: url)
+        // After a fresh start, go back to the page that the saved picture shows.
+        let last = LastLook.page
+        let target = web.url == nil && last?.host() == host ? Address.move(last, from: url, to: url) : Address.move(web.url, from: current, to: url)
         current = url
         web.load(URLRequest(url: target))
         return login.value
@@ -146,6 +187,7 @@ final class PageModel: NSObject {
     }
 
     static func clearLogin() async {
+        LastLook.forget()
         let store = WKWebsiteDataStore.default()
         await store.removeData(ofTypes: [WKWebsiteDataTypeCookies], modifiedSince: .distantPast)
     }

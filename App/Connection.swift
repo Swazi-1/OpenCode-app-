@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Turns what a person types ("192.168.2.148") into addresses worth trying.
@@ -41,7 +42,7 @@ enum Address {
         return list.compactMap { $0 }
     }
 
-    /// Home networks and Tailscale. Anything else travels over the open internet.
+    /// Home networks and private networks. Anything else travels over the open internet.
     static func isPrivate(_ rawHost: String) -> Bool {
         let host = rawHost.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         if host.contains(":") {
@@ -80,6 +81,7 @@ struct Login: Sendable {
 enum ConnectError: LocalizedError, Equatable {
     case badAddress, wrongPassword, notOpenCode, serverDown
     case unreachable(local: Bool)
+    case locked, awayNotReady, awayRefused
 
     var errorDescription: String? {
         switch self {
@@ -88,10 +90,29 @@ enum ConnectError: LocalizedError, Equatable {
         case .notOpenCode: "Something answered at that address, but it isn't OpenCode. Check the port number."
         case .serverDown: "The server is on, but OpenCode isn't running right now. Try again in a minute."
         case .unreachable(local: true):
-            "No answer. Check that your phone is on your home Wi-Fi (or that Tailscale is on when you're away), and that Local Network is allowed for this app in Settings."
+            "No answer. Check that your phone is on your home Wi-Fi, the server is on, and Local Network is allowed for this app in Settings."
+        case .locked: "Too many wrong passwords. Wait 15 minutes and try again."
+        case .awayNotReady: "You're away from home, and this phone hasn't been set up for that yet. Open the app once on your home Wi-Fi."
+        case .awayRefused: "Your server no longer accepts this phone from outside. Open the app on your home Wi-Fi, tap Change server and connect again."
         case .unreachable(local: false): "No answer. Check the address and your internet connection."
         }
     }
+}
+
+/// What lets this phone in from outside. The server hands it out once, at home.
+struct OutsidePass: Codable, Equatable {
+    var key: String
+    var url: URL?
+
+    private var hash: String { Self.hex(SHA256.hash(data: Data(key.utf8))) }
+    var id: String { String(hash.prefix(16)) }
+
+    /// Only the real server knows the key, so only it can give this answer.
+    func proof(for nonce: String) -> String {
+        Self.hex(HMAC<SHA256>.authenticationCode(for: Data("opencode-home:\(nonce)".utf8), using: SymmetricKey(data: Data(hash.utf8))))
+    }
+
+    private static func hex(_ bytes: some Sequence<UInt8>) -> String { bytes.map { String(format: "%02x", $0) }.joined() }
 }
 
 struct Connected {
@@ -109,10 +130,14 @@ enum Connection {
         return URLSession(configuration: config)
     }()
 
-    static func check(_ base: URL, login: Login, timeout: TimeInterval) async throws -> Connected {
+    static let deviceHeader = "X-OpenCode-Device"
+
+    /// `key` is sent only to the encrypted outside address.
+    static func check(_ base: URL, login: Login, key: String? = nil, timeout: TimeInterval) async throws -> Connected {
         let url = base.appending(path: "api/health")
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.setValue(login.header, forHTTPHeaderField: "Authorization")
+        if let key, base.scheme == "https" { request.setValue(key, forHTTPHeaderField: deviceHeader) }
         let data: Data, response: URLResponse
         do {
             (data, response) = try await load(request, local: Address.isPrivate(base.host() ?? ""))
@@ -122,6 +147,7 @@ enum Connection {
             throw ConnectError.unreachable(local: Address.isPrivate(base.host() ?? ""))
         }
         guard let http = response as? HTTPURLResponse else { throw ConnectError.notOpenCode }
+        if key != nil, http.statusCode == 404 { throw ConnectError.awayRefused }
         if let problem = judge(status: http.statusCode, type: http.mimeType, body: data) { throw problem }
         let fields = http.allHeaderFields.reduce(into: [String: String]()) { all, field in
             if let key = field.key as? String, let value = field.value as? String { all[key] = value }
@@ -145,6 +171,7 @@ enum Connection {
     static func judge(status: Int, type: String?, body: Data) -> ConnectError? {
         switch status {
         case 401: .wrongPassword
+        case 429: .locked
         case 502, 503, 504: .serverDown
         case 200..<300 where type == "application/json": nil
         default: .notOpenCode
@@ -158,22 +185,55 @@ enum Connection {
             do {
                 return try await check(url, login: login, timeout: timeout)
             } catch let error as ConnectError {
-                if error == .wrongPassword || error == .serverDown { throw error }
+                if [.wrongPassword, .serverDown, .locked].contains(error) { throw error }
                 if best == nil || error == .notOpenCode { best = error }
             }
         }
         throw best ?? .badAddress
     }
 
-    /// Home first with a short wait, then the address for outside.
-    static func open(_ server: Server, login: Login) async throws -> Connected {
-        guard let away = server.away else { return try await check(server.home, login: login, timeout: 15) }
-        do {
-            return try await check(server.home, login: login, timeout: 3)
-        } catch ConnectError.wrongPassword {
-            throw ConnectError.wrongPassword
-        } catch is ConnectError {
-            return try await check(away, login: login, timeout: 15)
+    /// Asks the home server for this phone's outside key. A plain OpenCode server has none, which is fine.
+    static func pair(_ base: URL, login: Login, old: OutsidePass?, name: String) async -> OutsidePass? {
+        guard Address.isPrivate(base.host() ?? "") else { return old }
+        var request = URLRequest(url: base.appending(path: "_app/pair"), timeoutInterval: 8)
+        request.httpMethod = "POST"
+        request.setValue(login.header, forHTTPHeaderField: "Authorization")
+        request.setValue(name, forHTTPHeaderField: "X-OpenCode-Name")
+        if let old { request.setValue(old.key, forHTTPHeaderField: deviceHeader) }
+        struct Answer: Decodable { var key: String?; var url: String? }
+        guard let (data, response) = try? await session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200,
+              let answer = try? JSONDecoder().decode(Answer.self, from: data), let key = answer.key ?? old?.key else { return old }
+        let url = answer.url.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
+        return OutsidePass(key: key, url: url)
+    }
+
+    /// Another network can have a stranger's device at the same address as your server at home.
+    /// So the server must prove who it is before it gets the password.
+    static func isHome(_ base: URL, pass: OutsidePass) async -> Bool {
+        let nonce = (0..<32).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max)) }.joined()
+        let url = base.appending(path: "_app/hello").appending(queryItems: [.init(name: "id", value: pass.id), .init(name: "nonce", value: nonce)])
+        struct Answer: Decodable { var proof: String }
+        guard let (data, _) = try? await session.data(for: URLRequest(url: url, timeoutInterval: 3)),
+              let answer = try? JSONDecoder().decode(Answer.self, from: data) else { return false }
+        return answer.proof == pass.proof(for: nonce)
+    }
+
+    /// Home when it is really home, otherwise the outside address.
+    static func open(_ server: Server, login: Login, pass: OutsidePass?) async throws -> Connected {
+        guard let pass else {
+            do {
+                return try await check(server.home, login: login, timeout: 15)
+            } catch ConnectError.unreachable(local: true) {
+                throw await onWifi() ? ConnectError.unreachable(local: true) : ConnectError.awayNotReady
+            }
         }
+        if await isHome(server.home, pass: pass) { return try await check(server.home, login: login, timeout: 15) }
+        guard let away = pass.url else { throw ConnectError.unreachable(local: true) }
+        return try await check(away, login: login, key: pass.key, timeout: 15)
+    }
+
+    private static func onWifi() async -> Bool {
+        for await path in NetworkChanges.paths() { return path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) }
+        return true
     }
 }

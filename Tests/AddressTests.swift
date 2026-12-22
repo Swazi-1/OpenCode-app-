@@ -62,4 +62,19 @@ final class AddressTests: XCTestCase {
         Keychain.password = nil
         XCTAssertNil(Keychain.password)
     }
+
+    /// The expected values come from the server's own code (Node).
+    func testProofMatchesServer() {
+        let pass = OutsidePass(key: String(repeating: "a", count: 43), url: nil)
+        XCTAssertEqual(pass.id, "66d34fba71f8f450")
+        XCTAssertEqual(pass.proof(for: String(repeating: "ab", count: 16)), "97a14c18fe43b491273a783e4e091e4a63f46384f418355e438f10b926417d35")
+    }
+
+    func testOutsideKeyIsSaved() {
+        let pass = OutsidePass(key: "k", url: URL(string: "https://pi.example.com/"))
+        Keychain.outside = pass
+        XCTAssertEqual(Keychain.outside, pass)
+        Keychain.clear()
+        XCTAssertNil(Keychain.outside)
+    }
 }

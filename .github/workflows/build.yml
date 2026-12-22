@@ -31,6 +31,12 @@ jobs:
           name: OpenCodePi-ipa
           path: OpenCodePi.ipa
           if-no-files-found: error
+  door:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: node --test ci/door.test.mjs
   test:
     runs-on: xcode-27
     timeout-minutes: 40

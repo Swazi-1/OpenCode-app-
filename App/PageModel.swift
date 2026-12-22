@@ -42,6 +42,11 @@ final class PageModel: NSObject {
         return web
     }()
 
+    /// Connected through the outside address.
+    var away: Bool { current != nil && current == pass?.url }
+
+    private var pass: OutsidePass? { Keychain.outside }
+
     private var login: Login? {
         guard let server, let password = Keychain.password else { return nil }
         return Login(username: server.username, password: password)
@@ -58,8 +63,12 @@ final class PageModel: NSObject {
             }
             state = .connecting
             do {
-                let found = try await Connection.open(server, login: login)
+                let found = try await Connection.open(server, login: login, pass: pass)
                 await show(found)
+                // Get the outside key if there is none yet, or a changed outside address.
+                if found.url == server.home, let new = await Connection.pair(server.home, login: login, old: pass, name: UIDevice.current.model), new != pass {
+                    Keychain.outside = new
+                }
             } catch is CancellationError {
             } catch {
                 online = false
@@ -77,27 +86,27 @@ final class PageModel: NSObject {
             guard let server, let login else { return }
             var pause = 1.0
             while !Task.isCancelled {
-                if (try? await Connection.check(old, login: login, timeout: 5)) != nil {
-                    online = true
+                if let found = try? await Connection.open(server, login: login, pass: pass) {
+                    if found.url == old { online = true } else { await show(found) }
                     return
                 }
                 if Task.isCancelled { return }
                 online = false
-                if server.away != nil, let found = try? await Connection.open(server, login: login), found.url != old {
-                    await show(found, page: Address.move(web.url, from: old, to: found.url))
-                    return
-                }
                 try? await Task.sleep(for: .seconds(pause))
                 pause = min(pause * 2, 30)
             }
         }
     }
 
-    private func show(_ found: Connected, page: URL? = nil) async {
+    private func show(_ found: Connected) async {
         let cookies = web.configuration.websiteDataStore.httpCookieStore
         for cookie in found.cookies { await cookies.setCookie(cookie) }
+        if found.url == pass?.url, let host = found.url.host(), let cookie = HTTPCookie(properties: [
+            .name: "__Host-oc_device", .value: pass?.key ?? "", .domain: host, .path: "/", .secure: true,
+            .expires: Date(timeIntervalSinceNow: 31_536_000), HTTPCookiePropertyKey("HttpOnly"): true, .sameSitePolicy: HTTPCookieStringPolicy.sameSiteStrict,
+        ]) { await cookies.setCookie(cookie) }
         guard !Task.isCancelled else { return }
-        let target = page ?? Address.move(web.url, from: current, to: found.url)
+        let target = Address.move(web.url, from: current, to: found.url)
         current = found.url
         online = true
         web.load(URLRequest(url: target))

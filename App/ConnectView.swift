@@ -7,7 +7,6 @@ struct ConnectView: View {
     var editing: Server?
 
     @State private var address = ""
-    @State private var away = ""
     @State private var username = "opencode"
     @State private var password = ""
     @State private var busy = false
@@ -15,7 +14,7 @@ struct ConnectView: View {
     @State private var exposed: Pending?
     @FocusState private var focus: Field?
 
-    private enum Field { case address, away, username, password }
+    private enum Field { case address, username, password }
     private struct Pending { var server: Server; var password: String }
 
     var body: some View {
@@ -59,15 +58,8 @@ struct ConnectView: View {
                         .submitLabel(.go)
                         .onSubmit(connect)
                         .accessibilityIdentifier("password")
-                } header: { Text("Login") }
-
-                Section {
-                    TextField("Optional", text: $away)
-                        .keyboardType(.URL)
-                        .focused($focus, equals: .away)
-                        .accessibilityIdentifier("away")
-                } header: { Text("Address away from home") } footer: {
-                    Text("Only needed if it's different. The app uses it by itself when the first address doesn't answer.")
+                } header: { Text("Login") } footer: {
+                    Text("Connect the first time on your home Wi-Fi. After that it also works away from home.")
                 }
 
                 Section {
@@ -97,15 +89,14 @@ struct ConnectView: View {
             }
             .alert("This connection isn't private", isPresented: Binding(get: { exposed != nil }, set: { if !$0 { exposed = nil } }), presenting: exposed) { pending in
                 Button("Cancel", role: .cancel) {}
-                Button("Connect anyway", role: .destructive) { finish(pending) }
+                Button("Connect anyway", role: .destructive) { Task { await finish(pending) } }
             } message: { _ in
-                Text("The address starts with http and isn't on your home network, so others could read your password. Use Tailscale or an https address instead.")
+                Text("The address starts with http and isn't on your home network, so others could read your password. Use an https address instead.")
             }
         }
         .onAppear {
             guard let editing else { return }
             address = editing.home.absoluteString
-            away = editing.away?.absoluteString ?? ""
             username = editing.username
             password = Keychain.password ?? ""
         }
@@ -115,50 +106,36 @@ struct ConnectView: View {
         guard !busy, !address.isEmpty, !password.isEmpty else { return }
         focus = nil
         problem = nil
-        let homes = Address.candidates(address)
-        let aways = away.isEmpty ? [] : Address.candidates(away)
-        guard !homes.isEmpty, away.isEmpty || !aways.isEmpty else {
+        let found = Address.candidates(address)
+        guard let first = found.first else {
             problem = ConnectError.badAddress.errorDescription
             return
         }
-        // Ask before a password goes out in the open, so leave those addresses out of the search.
-        let typedPlain = homes.count == 1 && Address.isExposed(homes[0])
+        // Ask before a password goes out in the open.
+        let safe = found.filter { !Address.isExposed($0) }
+        if safe.isEmpty {
+            exposed = Pending(server: Server(home: first, username: username), password: password)
+            return
+        }
         busy = true
         Task {
             defer { busy = false }
-            let login = Login(username: username, password: password)
-            var server = Server(home: homes[0], away: aways.first, username: username)
-            if typedPlain {
-                exposed = Pending(server: server, password: password)
-                return
-            }
             do {
-                let safeHomes = homes.filter { !Address.isExposed($0) }
-                let safeAways = aways.filter { !Address.isExposed($0) }
-                guard !safeHomes.isEmpty, aways.isEmpty || !safeAways.isEmpty else {
-                    exposed = Pending(server: server, password: password)
-                    return
-                }
-                do {
-                    server.home = try await Connection.first(of: safeHomes, login: login, timeout: 6).url
-                    // Can't be tried from home in every case, so a failure here doesn't stop you.
-                    if let found = try? await Connection.first(of: safeAways, login: login, timeout: 6).url { server.away = found }
-                    else { server.away = safeAways.first }
-                } catch let error as ConnectError {
-                    // Away from home right now: the second address is enough.
-                    guard !safeAways.isEmpty, case .unreachable = error else { throw error }
-                    server.home = safeHomes[0]
-                    server.away = try await Connection.first(of: safeAways, login: login, timeout: 10).url
-                }
-                finish(Pending(server: server, password: password))
+                let login = Login(username: username, password: password)
+                let home = try await Connection.first(of: safe, login: login, timeout: 6).url
+                await finish(Pending(server: Server(home: home, username: username), password: password))
             } catch {
                 problem = error.localizedDescription
             }
         }
     }
 
-    private func finish(_ pending: Pending) {
-        store.save(pending.server, password: pending.password)
+    private func finish(_ pending: Pending) async {
+        let login = Login(username: pending.server.username, password: pending.password)
+        // Same server as before: keep this phone's key.
+        let old = editing?.home == pending.server.home ? Keychain.outside : nil
+        let pass = await Connection.pair(pending.server.home, login: login, old: old, name: UIDevice.current.model)
+        store.save(pending.server, password: pending.password, pass: pass)
         dismiss()
     }
 }

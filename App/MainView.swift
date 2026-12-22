@@ -49,7 +49,11 @@ struct MainView: View {
         .task {
             page.server = server
             page.connect()
-            for await _ in NetworkChanges.stream() { page.recheck() }
+            var first = true
+            for await path in NetworkChanges.paths() {
+                if !first, path.status == .satisfied { page.recheck() }
+                first = false
+            }
         }
         .onChange(of: phase) { _, now in if now == .active { page.recheck() } }
     }
@@ -57,7 +61,7 @@ struct MainView: View {
     private var bar: some View {
         HStack(spacing: 6) {
             Circle().fill(page.online ? .green : .orange).frame(width: 7, height: 7)
-            Text(page.online ? (page.current?.host() ?? "OpenCode") : "Reconnecting…")
+            Text(page.online ? (page.away ? "Away · encrypted" : page.current?.host() ?? "OpenCode") : "Reconnecting…")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -80,16 +84,13 @@ struct MainView: View {
     }
 }
 
-/// Fires when the phone moves between Wi-Fi, mobile data and Tailscale.
+/// Fires when the phone moves between Wi-Fi and mobile data.
 enum NetworkChanges {
-    static func stream() -> AsyncStream<Void> {
+    /// The current network first, then every change.
+    static func paths() -> AsyncStream<NWPath> {
         AsyncStream { out in
             let monitor = NWPathMonitor()
-            var first = true
-            monitor.pathUpdateHandler = { path in
-                defer { first = false }
-                if !first, path.status == .satisfied { out.yield() }
-            }
+            monitor.pathUpdateHandler = { out.yield($0) }
             out.onTermination = { _ in monitor.cancel() }
             monitor.start(queue: DispatchQueue(label: "network"))
         }

@@ -5,7 +5,7 @@ serves, so every model, menu and plugin you have there is in the app too, and ne
 appear without an app update.
 
 - Type the server's address once; the login is kept in the iPhone's Keychain.
-- Optional second address for when you're away from home. The app switches by itself.
+- Works away from home through your own server, encrypted. No extra app or account.
 - Copy, paste, downloads, photos and links work like in any other app.
 - iOS 17 or newer, including iOS 27 on the iPhone 11.
 
@@ -19,8 +19,17 @@ A free Apple ID needs the app renewed every 7 days.
 
 ## Away from home
 
-Don't open the server's port to the internet: whoever gets in can run commands on it.
-Use a private network such as Tailscale and enter the server's Tailscale address.
+`ci/proxy.js` sits in front of OpenCode and has two doors:
+
+- **Home** (port 645, home network only): the normal page. The app pairs here once with
+  your password and gets its own secret key.
+- **Outside** (port 6455 on the server itself, behind your web server's HTTPS): answers
+  only paired phones. Everyone else gets "Not Found", without a login page. A paired
+  phone still needs the password.
+
+Put your https address in `~/.opencode/outside-url`. List phones with
+`node webui-server.js devices`, lock one out with `node webui-server.js devices remove <id>`.
+Tests: `node --test ci/door.test.mjs`.
 
 ## Build it yourself
 

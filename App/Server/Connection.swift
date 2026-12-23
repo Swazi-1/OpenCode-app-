@@ -62,14 +62,6 @@ enum Address {
     static func isExposed(_ url: URL) -> Bool {
         url.scheme == "http" && !isPrivate(url.host() ?? "")
     }
-
-    /// The same page (such as an open chat) at another address of the same server.
-    static func move(_ page: URL?, from old: URL?, to new: URL) -> URL {
-        guard let page, let old, page.host() == old.host(), page.port == old.port,
-              var parts = URLComponents(url: new, resolvingAgainstBaseURL: false) else { return new }
-        parts.percentEncodedQuery = URLComponents(url: page, resolvingAgainstBaseURL: false)?.percentEncodedQuery
-        return parts.url ?? new
-    }
 }
 
 struct Login: Sendable {
@@ -222,9 +214,8 @@ enum Connection {
         return answer.proof == pass.proof(for: nonce)
     }
 
-    /// The encrypted address first, also at home: iOS lets a page use the graphics chip only over
-    /// https. Without it the page is drawn by the processor, and long chats stutter.
-    /// The plain home address is the way in while the internet is down. A page that is open there
+    /// The encrypted address first, also at home, so the password and chats never travel in the open.
+    /// The plain home address is the way in while the internet is down. An app that is connected there
     /// stays there while it works, so it doesn't jump back and forth.
     static func open(_ server: Server, login: Login, pass: OutsidePass?, current: URL? = nil, homeToo: Bool = true) async throws -> Connected {
         guard let pass else {

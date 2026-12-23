@@ -1,7 +1,7 @@
 name: Build
 on:
   push:
-    branches: [main]
+    branches: [main, native]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -42,10 +42,65 @@ jobs:
           name: OpenCodePi-ipa
           path: OpenCodePi.ipa
           if-no-files-found: error
+  test:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Make the Xcode project
+        # Homebrew has no ready-made XcodeGen for Intel Macs.
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen"
+      - name: Start a real OpenCode server with a pretend model
+        env:
+          VERSION: 2.6.7
+        run: |
+          curl -fsSL https://opencode.ai/install | bash
+          PASSWORD=$(openssl rand -hex 12)
+          echo "::add-mask::$PASSWORD"
+          export OPENCODE_SERVER_PASSWORD=$PASSWORD
+          mkdir -p ~/demo ~/.config/opencode && cp ci/opencode.json ~/.config/opencode/
+          nohup node ci/fake-model.mjs > ~/model.log 2>&1 &
+          (cd ~/demo && git init -q . && nohup ~/.opencode/bin/opencode serve --hostname 127.0.0.1 --port 6460 > ~/server.log 2>&1 &)
+          OPENCODE_UPSTREAM=http://127.0.0.1:6460 OPENCODE_WEBUI_PORT=6450 nohup node ci/proxy.js > ~/proxy.log 2>&1 &
+          IP=$(ipconfig getifaddr en0 || echo 127.0.0.1)
+          echo "TEST_RUNNER_SERVER=$IP:6450" >> "$GITHUB_ENV"
+          echo "TEST_RUNNER_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
+          for i in $(seq 40); do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -u "opencode:$PASSWORD" "http://$IP:6450/api/session?limit=1" || true)
+            [ "$CODE" = 200 ] && break; sleep 1
+          done
+          echo "health: $CODE"; [ "$CODE" = 200 ]
+          SERVER=$IP:6450 PASSWORD=$PASSWORD node --test ci/wire.test.mjs
+      - name: Test on a simulated iPhone
+        run: |
+          set -o pipefail
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "import json,sys;print([r['identifier'] for r in json.load(sys.stdin)['runtimes'] if r['isAvailable'] and r['platform']=='iOS'][-1])")
+          ID=$(xcrun simctl create "Test iPhone" "iPhone 11" "$RUNTIME")
+          xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID" -b | tail -1
+          xcrun simctl ui "$ID" appearance dark
+          xcodebuild -project OpenCodePi.xcodeproj -scheme OpenCodePi -destination "id=$ID" \
+            -derivedDataPath build -resultBundlePath result.xcresult test 2>&1 | tee test.log | grep -E 'error:|Test Case|TEST|BUILD'
+      - name: Collect screenshots
+        if: always()
+        run: xcrun xcresulttool export attachments --path result.xcresult --output-path shots || true
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: screenshots
+          path: |
+            shots
+            test.log
+            ~/server.log
+            ~/proxy.log
   publish:
     # Puts the app on the Releases page.
     needs: ipa
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -59,3 +114,23 @@ jobs:
       - run: |
           gh release delete newest --yes --cleanup-tag || true
           gh release create newest --prerelease --target "$GITHUB_SHA" --title "Newest build" --notes "Commit $GITHUB_SHA" OpenCodePi.ipa
+  try-out:
+    # The new version, its screenshots and logs, apart from the normal download.
+    needs: [ipa, test]
+    if: always() && !cancelled() && github.ref == 'refs/heads/native'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: all
+      - run: |
+          (cd all && zip -qry ../test-results.zip . -x '*.ipa')
+          cp all/OpenCodePi-ipa/OpenCodePi.ipa . || true
+          printf 'The new app without a web page. Not finished.\nCommit %s\nApp build: %s\nPhone tests: %s\n' "$GITHUB_SHA" '${{ needs.ipa.result }}' '${{ needs.test.result }}' > notes.txt
+          gh release delete native-test --yes --cleanup-tag || true
+          gh release create native-test --prerelease --target "$GITHUB_SHA" --title "Native app (test)" --notes-file notes.txt $(ls OpenCodePi.ipa test-results.zip 2>/dev/null)

@@ -40,13 +40,6 @@ final class AddressTests: XCTestCase {
         XCTAssertFalse(Address.isExposed(URL(string: "http://192.168.2.148:645/")!))
     }
 
-    func testKeepsOpenChatWhenSwitchingAddress() {
-        let home = URL(string: "http://192.168.2.148:645/")!, away = URL(string: "https://pi.example.com/")!
-        XCTAssertEqual(Address.move(URL(string: "http://192.168.2.148:645/?session=ses_1"), from: home, to: away).absoluteString, "https://pi.example.com/?session=ses_1")
-        XCTAssertEqual(Address.move(URL(string: "https://other.com/?a=b"), from: home, to: away), away)
-        XCTAssertEqual(Address.move(nil, from: nil, to: away), away)
-    }
-
     func testAnswers() {
         XCTAssertNil(Connection.judge(status: 200, type: "application/json", body: Data()))
         XCTAssertEqual(Connection.judge(status: 401, type: nil, body: Data()), .wrongPassword)

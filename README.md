@@ -1,12 +1,15 @@
 # OpenCode Pi
 
-An iPhone and iPad app for your own OpenCode server. It shows the page your server
-serves, so every model, menu and plugin you have there is in the app too, and new ones
-appear without an app update.
+An iPhone and iPad app for your own OpenCode server. The whole app is on the phone: chats,
+message box, model picker and lists are drawn by iOS itself. Only text goes back and forth.
+The chats live on your server, so the app and the website always show the same history.
 
+- New chats in any folder, with any model and thinking level your server has.
+- Answers appear while they are written, with formatted text, code, tables and pictures.
+- See every step: commands, file changes and helpers. Answer questions and permissions.
+- Commands such as `/persist`, photos, files, search, rename, archive and delete.
 - Type the server's address once; the login is kept in the iPhone's Keychain.
 - Works away from home through your own server, encrypted. No extra app or account.
-- Copy, paste, downloads, photos and links work like in any other app.
 - iOS 17 or newer, including iOS 27 on the iPhone 11.
 
 Not made by or connected to the OpenCode team.
@@ -19,9 +22,8 @@ A free Apple ID needs the app renewed every 7 days.
 
 ## Encrypted, at home too
 
-The app uses your https address wherever you are. iOS lets a page draw with the graphics chip
-only over https, and without it long chats stutter. If the internet is down, the app uses the
-plain home address. The menu shows "Fast drawing: on" when the graphics chip is in use.
+The app uses your https address wherever you are, so nothing travels in the open. If the
+internet is down, it uses the plain home address.
 
 
 `ci/proxy.js` sits in front of OpenCode and has two doors:
@@ -39,6 +41,9 @@ much faster over https. It also writes start and scroll speeds to `~/.opencode/s
 Put your https address in `~/.opencode/outside-url`. List phones with
 `node webui-server.js devices`, lock one out with `node webui-server.js devices remove <id>`.
 Tests: `node --test ci/door.test.mjs`.
+
+`ci/wire.test.mjs` sends what the app sends to a real OpenCode server with a pretend model
+(`ci/fake-model.mjs`) and checks that the website's history has it.
 
 ## Build it yourself
 

@@ -46,41 +46,89 @@ final class ConnectUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["problem"].label.contains("No answer"))
     }
 
-    func testPage() {
-        connect(address: env["SERVER"]!, password: env["PASSWORD"]!)
-        XCTAssertTrue(app.buttons["menu"].waitForExistence(timeout: 40))
-        XCTAssertTrue(app.staticTexts["connecting"].waitForNonExistence(timeout: 60))
-        sleep(20)
-        shot("03-page")
-        let web = app.webViews.firstMatch
-        XCTAssertTrue(web.exists)
-        web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.84)).tap()
-        sleep(3)
-        shot("04-tapped-message-box")
-        if app.keyboards.firstMatch.waitForExistence(timeout: 5) {
-            app.typeText("hello from the phone")
-            sleep(2)
-            shot("05-typed")
+    // MARK: Chatting
+
+    private func has(_ text: String, _ time: TimeInterval = 40) -> Bool {
+        app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.waitForExistence(timeout: time)
+    }
+
+    /// Asks the server itself, like the website does.
+    private func server(_ method: String, _ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
+        var request = URLRequest(url: URL(string: "http://\(env["SERVER"]!)/\(path)")!)
+        request.httpMethod = method
+        request.setValue("Basic " + Data("opencode:\(env["PASSWORD"]!)".utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
+        if let body {
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        // A long press must not select the hidden text layer.
-        web.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.35)).press(forDuration: 1.5)
+        let (data, _) = try await URLSession.shared.data(for: request)
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
+
+    func testChat() async throws {
+        connect(address: env["SERVER"]!, password: env["PASSWORD"]!)
+        let box = app.descendants(matching: .any)["message"].firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 40))
+        XCTAssertEqual(app.webViews.count, 0)
+        sleep(4)
+        shot("03-new-chat")
+
+        // Pick a model
+        app.buttons["model"].tap()
+        XCTAssertTrue(app.staticTexts["Other 2"].firstMatch.waitForExistence(timeout: 20))
+        shot("04-models")
+        app.staticTexts["Other 2"].firstMatch.tap()
+
+        // Send and get an answer
+        XCTAssertTrue(box.waitForExistence(timeout: 10))
+        box.tap()
+        box.typeText("hello from the phone")
+        shot("05-typed")
+        app.buttons["send"].tap()
+        XCTAssertTrue(has("Hello from the test model"))
+        XCTAssertTrue(app.otherElements["working"].waitForNonExistence(timeout: 40))
+        sleep(2)
+        shot("06-answer")
+
+        // The website has the same chat
+        let list = try await server("GET", "api/session?limit=1&order=desc&parentID=null")
+        let id = try XCTUnwrap(((list["data"] as? [[String: Any]])?.first)?["id"] as? String)
+        let messages = try await server("GET", "api/session/\(id)/message")["data"] as? [[String: Any]] ?? []
+        XCTAssertEqual(messages.filter { $0["type"] as? String == "user" }.map { $0["text"] as? String }, ["hello from the phone"])
+        let answer = try XCTUnwrap(messages.first { $0["type"] as? String == "assistant" })
+        XCTAssertEqual((answer["model"] as? [String: Any])?["id"] as? String, "other")
+
+        // What is written on the website shows up here
+        _ = try await server("POST", "api/session/\(id)/prompt", ["text": "use tools from the website"])
+        XCTAssertTrue(has("Say that it works") || has("Ran a command", 20))
+        XCTAssertTrue(has("Ran a command"))
+        sleep(4)
+        shot("07-from-the-website")
+
+        // The chat list
+        app.buttons["chats"].tap()
+        XCTAssertTrue(app.buttons["chat"].firstMatch.waitForExistence(timeout: 10))
         sleep(1)
-        shot("05b-long-press")
-        XCTAssertFalse(app.menuItems["Look Up"].exists)
-        // Closing and opening the app must not ask for the login again.
+        shot("08-chat-list")
+        app.buttons["settings"].tap()
+        sleep(1)
+        shot("09-settings")
+        app.buttons["Done"].tap()
+
+        // Closing and opening the app keeps the login, and the chat is still there
         app.terminate()
         app.launchArguments = []
         app.launch()
-        XCTAssertTrue(app.buttons["menu"].waitForExistence(timeout: 30))
-        XCTAssertFalse(app.textFields["address"].exists)
-        sleep(15)
-        shot("06-reopened")
-        XCUIDevice.shared.orientation = .landscapeLeft
-        sleep(4)
-        shot("07-landscape")
-        XCUIDevice.shared.orientation = .portrait
-        app.buttons["menu"].tap()
+        XCTAssertTrue(app.buttons["chats"].waitForExistence(timeout: 30))
+        app.buttons["chats"].tap()
+        XCTAssertTrue(app.buttons["chat"].firstMatch.waitForExistence(timeout: 20))
+        app.buttons["chat"].firstMatch.tap()
+        XCTAssertTrue(has("Hello from the test model"))
         sleep(1)
-        shot("08-menu")
+        shot("10-reopened")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(2)
+        shot("11-landscape")
+        XCUIDevice.shared.orientation = .portrait
     }
 }

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "test/tiny",
+  "provider": {
+    "test": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Test",
+      "options": { "baseURL": "http://127.0.0.1:6470/v1", "apiKey": "none" },
+      "models": { "tiny": { "name": "Tiny 1" }, "other": { "name": "Other 2" } }
+    }
+  }
+}

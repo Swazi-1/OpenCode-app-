@@ -21,6 +21,7 @@ final class ServerStore {
         if ProcessInfo.processInfo.arguments.contains("-reset") || defaults.data(forKey: Self.key) == nil {
             defaults.removeObject(forKey: Self.key)
             Keychain.clear()
+            Cache.clear()
         }
         if let data = defaults.data(forKey: Self.key) {
             server = try? JSONDecoder().decode(Server.self, from: data)
@@ -28,6 +29,7 @@ final class ServerStore {
     }
 
     func save(_ server: Server, password: String, pass: OutsidePass?) {
+        if server != self.server { Self.forgetChats() }
         Keychain.password = password
         Keychain.outside = pass
         defaults.set(try? JSONEncoder().encode(server), forKey: Self.key)
@@ -36,8 +38,15 @@ final class ServerStore {
 
     func forget() {
         Keychain.clear()
+        Self.forgetChats()
         defaults.removeObject(forKey: Self.key)
         server = nil
+    }
+
+    /// Another server has other chats and models.
+    private static func forgetChats() {
+        Cache.clear()
+        for key in ["model", "recentModels"] { UserDefaults.standard.removeObject(forKey: key) }
     }
 }
 

@@ -7,7 +7,7 @@ struct OpenCodePiApp: App {
     var body: some Scene {
         WindowGroup {
             if let server = store.server {
-                MainView(server: server).id(server)
+                RootView(server: server).id(server)
             } else {
                 ConnectView()
             }

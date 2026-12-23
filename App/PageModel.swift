@@ -22,6 +22,8 @@ final class PageModel: NSObject {
     @ObservationIgnored private var job: Task<Void, Never>?
     /// While the first check runs. A page that is already loading waits for its answer.
     @ObservationIgnored private var checking = false
+    /// The server refused the login. Nothing is tried again by itself until the user does something.
+    @ObservationIgnored private var refused = false
     @ObservationIgnored private var crashes: [Date] = []
     @ObservationIgnored private var downloads: [ObjectIdentifier: URL] = [:]
     @ObservationIgnored private var colorWatch: NSKeyValueObservation?
@@ -107,6 +109,7 @@ final class PageModel: NSObject {
                 return
             }
             state = .connecting
+            refused = false
             checking = true
             defer { if !Task.isCancelled { checking = false } }
             do {
@@ -123,10 +126,19 @@ final class PageModel: NSObject {
                 }
             } catch is CancellationError {
             } catch {
-                online = false
-                state = .failed(error.localizedDescription)
+                if !Task.isCancelled { fail(error) }
             }
         }
+    }
+
+    private func fail(_ error: any Error) {
+        checking = false
+        online = false
+        state = .failed(error.localizedDescription)
+        let problem = error as? ConnectError
+        refused = problem?.needsUser ?? false
+        // OpenCode is restarting: open it as soon as it is back.
+        if problem == .serverDown { keepTrying(from: nil) }
     }
 
     private static let loginCookie = "oc_webui"
@@ -150,20 +162,31 @@ final class PageModel: NSObject {
 
     /// After a network change or on return to the app. Leaves the page alone while its address still works.
     func recheck() {
-        guard state != .connecting, !checking else { return }
+        guard state != .connecting, !checking, !refused else { return }
         guard state == .ready, let old = current else { return connect() }
+        keepTrying(from: old)
+    }
+
+    /// Until the server answers. `old` is the address of the page that stays open meanwhile, if any.
+    private func keepTrying(from old: URL?) {
         job?.cancel()
         job = Task {
             guard let server, let login else { return }
+            if old == nil { try? await Task.sleep(for: .seconds(2)) }
             var pause = 1.0, tries = 0
             while !Task.isCancelled {
                 // A short gap in the network is no reason to move an encrypted page to the slow home address.
-                let homeToo = old != pass?.url || tries >= 3
+                let homeToo = old == nil || old != pass?.url || tries >= 3
                 tries += 1
-                if let found = try? await Connection.open(server, login: login, pass: pass, current: old, homeToo: homeToo) {
+                do {
+                    let found = try await Connection.open(server, login: login, pass: pass, current: old, homeToo: homeToo)
                     if found.url == old { online = true } else { await show(found) }
                     return
-                }
+                } catch let error as ConnectError where error.needsUser {
+                    // The password was changed. Asking on would only get this phone blocked.
+                    if !Task.isCancelled { fail(error) }
+                    return
+                } catch {}
                 if Task.isCancelled { return }
                 online = false
                 try? await Task.sleep(for: .seconds(pause))
@@ -321,7 +344,12 @@ extension PageModel: WKNavigationDelegate, WKDownloadDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-        response.canShowMIMEType ? .allow : .download
+        // "Service Unavailable" during a restart is not the page.
+        if response.isForMainFrame, let http = response.response as? HTTPURLResponse, http.statusCode >= 500 {
+            if checking { earlyFailed = true } else { fail(ConnectError.serverDown) }
+            return .cancel
+        }
+        return response.canShowMIMEType ? .allow : .download
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }

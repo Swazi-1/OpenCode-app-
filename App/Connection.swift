@@ -83,6 +83,9 @@ enum ConnectError: LocalizedError, Equatable {
     case unreachable(local: Bool)
     case locked, awayNotReady, awayRefused
 
+    /// The login was refused. Trying the same one again changes nothing, only the user can.
+    var needsUser: Bool { self == .wrongPassword || self == .locked }
+
     var errorDescription: String? {
         switch self {
         case .badAddress: "That address doesn't look right. Try something like 192.168.2.148:645."

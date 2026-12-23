@@ -52,6 +52,10 @@ final class AddressTests: XCTestCase {
         XCTAssertEqual(Connection.judge(status: 401, type: nil, body: Data()), .wrongPassword)
         XCTAssertEqual(Connection.judge(status: 502, type: nil, body: Data()), .serverDown)
         XCTAssertEqual(Connection.judge(status: 200, type: "text/html", body: Data()), .notOpenCode)
+        // Only a refused login waits for the user. A restart must be tried again.
+        XCTAssertTrue(ConnectError.wrongPassword.needsUser)
+        XCTAssertTrue(ConnectError.locked.needsUser)
+        XCTAssertFalse(ConnectError.serverDown.needsUser)
     }
 
     func testKeychain() {

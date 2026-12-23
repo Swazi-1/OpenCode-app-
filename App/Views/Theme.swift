@@ -1,14 +1,17 @@
 import SwiftUI
 import UIKit
 
-/// The same colours as the website.
+/// Claude's colours.
 enum Theme {
-    static let page = color(0x1F1F1F, 0xF5F4EF)
-    static let side = color(0x191919, 0xEFEDE6)
-    static let box = color(0x2B2B2B, 0xFFFFFF)
-    static let bubble = color(0x303030, 0xE9E6DC)
-    static let code = color(0x191919, 0xFDFCF9)
-    static let line = color(0x404040, 0xDAD7CC)
+    static let page = color(0x1A1A1A, 0xF5F4EF)
+    static let side = color(0x151515, 0xEFEDE6)
+    static let box = color(0x262626, 0xFFFFFF)
+    static let bubble = color(0x2B2B2B, 0xE9E6DC)
+    /// The message box and what sits in it.
+    static let field = color(0x0F0F0F, 0xFFFFFF)
+    static let chip = color(0x242424, 0xF0EEE6)
+    static let code = color(0x141414, 0xFDFCF9)
+    static let line = color(0x383838, 0xDAD7CC)
     static let text = color(0xEFEFEF, 0x1F1E1C)
     static let soft = color(0xB0B0B0, 0x6B6A65)
     static let accent = color(0xD97757, 0xC6613F)
@@ -23,7 +26,6 @@ enum Theme {
         Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
     }
 
-    static let reading = Font.system(.body, design: .serif)
     static let mono = Font.system(.footnote, design: .monospaced)
 }
 
@@ -63,21 +65,78 @@ struct Spark: View {
     }
 }
 
+/// Light, dark, or as the phone is set.
+enum Look: String, CaseIterable {
+    case system, light, dark
+    var name: String { switch self { case .system: "Automatic"; case .light: "Light"; case .dark: "Dark" } }
+
+    /// Set on the whole window, so open sheets, menus and the keyboard change with it.
+    @MainActor
+    static func apply(_ look: Look, animated: Bool = false) {
+        let style: UIUserInterfaceStyle = switch look { case .system: .unspecified; case .light: .light; case .dark: .dark }
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        for window in windows where window.overrideUserInterfaceStyle != style {
+            if animated {
+                UIView.transition(with: window, duration: 0.25, options: .transitionCrossDissolve) { window.overrideUserInterfaceStyle = style }
+            } else {
+                window.overrideUserInterfaceStyle = style
+            }
+        }
+    }
+}
+
+/// The letters answers are written in.
+enum Letters: String, CaseIterable {
+    case plain, book
+    var name: String { self == .plain ? "Standard" : "Book" }
+    var design: Font.Design { self == .plain ? .default : .serif }
+}
+
+extension EnvironmentValues {
+    @Entry var letters = Font.Design.default
+}
+
+/// The two uneven lines that open the chat list.
+struct MenuIcon: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Capsule().frame(width: 18, height: 2)
+            Capsule().frame(width: 12, height: 2)
+        }
+        .foregroundStyle(Theme.text)
+    }
+}
+
 /// A round button like the ones on top of the page.
-struct RoundButton: View {
-    let symbol: String
+struct RoundButton<Icon: View>: View {
     let label: String
     let action: () -> Void
+    @ViewBuilder let icon: Icon
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(Theme.text)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
+        Button(action: action) { icon.frame(width: 44, height: 44).contentShape(Circle()) }
+            .buttonStyle(Press())
+            .background(Theme.field.opacity(0.55), in: Circle())
+            .overlay { Circle().stroke(Theme.line.opacity(0.7), lineWidth: 0.5) }
+            .accessibilityLabel(label)
+    }
+}
+
+extension RoundButton where Icon == AnyView {
+    init(symbol: String, label: String, action: @escaping () -> Void) {
+        self.init(label: label, action: action) {
+            AnyView(Image(systemName: symbol).font(.system(size: 17, weight: .regular)).foregroundStyle(Theme.text))
         }
-        .accessibilityLabel(label)
+    }
+}
+
+/// Gives a little under the finger.
+struct Press: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
@@ -95,10 +154,11 @@ struct CopyButton: View {
                 copied = false
             }
         } label: {
-            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                .font(.footnote)
+            Image(systemName: copied ? "checkmark" : "square.on.square")
+                .font(.system(size: 15))
                 .foregroundStyle(copied ? Theme.good : Theme.soft)
-                .frame(width: 34, height: 30)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 38, height: 34)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -127,7 +127,7 @@ struct Timeline: Equatable, Sendable {
             edit(data) {
                 $0.completed = event.created
                 $0.retry = nil
-                $0.error = data["error"]["message"].text ?? "Something went wrong."
+                $0.error = Problem(json: data["error"]) ?? Problem(text: "Something went wrong.")
             }
         case "session.retry.scheduled": edit(data) { $0.retry = data["error"]["message"].text ?? "Trying again" }
 
@@ -239,7 +239,7 @@ enum Row: Identifiable, Equatable {
     case text(id: String, String, typing: Bool)
     case work(id: String, [Step], busy: Bool)
     case note(id: String, String, symbol: String)
-    case failure(id: String, String)
+    case failure(id: String, Problem)
     /// The end of a whole answer: copy it, and which model wrote it.
     case end(id: String, answer: String, model: ModelRef?)
 
@@ -291,11 +291,11 @@ extension Timeline {
             case let .note(text, symbol):
                 closeSteps(busy: false)
                 rows.append(.note(id: message.id, text, symbol: symbol))
-            case let .failure(text):
+            case let .failure(problem):
                 closeSteps(busy: false)
                 // The step already showed the same error.
-                if case let .failure(_, before)? = rows.last, before == text { continue }
-                rows.append(.failure(id: message.id, text))
+                if case let .failure(_, before)? = rows.last, before == problem { continue }
+                rows.append(.failure(id: message.id, problem))
             case let .assistant(reply):
                 last = (message.id, reply.model)
                 for (place, part) in reply.parts.enumerated() {
@@ -327,5 +327,19 @@ extension Timeline {
             if case let .user(text, files) = message.kind { rows.append(.user(id: message.id, text: text, files: files, waiting: true)) }
         }
         return rows
+    }
+}
+
+extension [Row] {
+    /// Splits off the last question with everything after it. That part starts at the top of the page, like
+    /// in the Claude app. `limit` keeps very long answers out of it, since that part is always drawn whole.
+    func turn(isRunning: Bool, limit: Int = 30) -> (before: ArraySlice<Row>, turn: ArraySlice<Row>) {
+        let start = lastIndex {
+            guard case let .user(_, _, _, waiting) = $0 else { return false }
+            // A message sent in between waits below the answer that is still being written.
+            return !(waiting && isRunning)
+        }
+        let place = Swift.max(start ?? 0, count - limit)
+        return (self[..<place], self[place...])
     }
 }

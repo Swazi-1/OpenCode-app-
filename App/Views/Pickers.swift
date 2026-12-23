@@ -105,7 +105,7 @@ struct FolderPicker: View {
             List {
                 Section {
                     choice("Home folder", nil, symbol: "house")
-                    if let home = app.home { NavigationLink { FolderList(directory: home, pick: pick) } label: { Label("Browse folders", systemImage: "folder") } }
+                    if let home = app.home { NavigationLink { FolderList(directory: home, pick: pick) } label: { Label { Text("Browse folders").foregroundStyle(Theme.text) } icon: { Image(systemName: "folder.badge.gearshape").foregroundStyle(Theme.soft) } } }
                 }
                 .listRowBackground(Theme.box)
                 let projects = app.projects.filter { $0.directory != app.home }
@@ -130,7 +130,7 @@ struct FolderPicker: View {
     private func choice(_ name: String, _ directory: String?, symbol: String) -> some View {
         Button { pick(directory) } label: {
             HStack {
-                Label(name, systemImage: symbol).foregroundStyle(Theme.text)
+                Label { Text(name).foregroundStyle(Theme.text) } icon: { Image(systemName: symbol).foregroundStyle(Theme.soft) }
                 Spacer()
                 if folder == directory { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
             }
@@ -146,11 +146,15 @@ private struct FolderList: View {
     @Environment(AppModel.self) private var app
     @State private var folders: [String]?
     @State private var problem: String?
+    @State private var naming = false
+    @State private var name = ""
 
     var body: some View {
         List {
+            Button { name = ""; naming = true } label: { Label("New folder", systemImage: "folder.badge.plus").foregroundStyle(Theme.accent) }
+                .listRowBackground(Theme.box)
             ForEach(folders ?? [], id: \.self) { name in
-                NavigationLink { FolderList(directory: directory + "/" + name, pick: pick) } label: { Label(name, systemImage: "folder") }
+                NavigationLink { FolderList(directory: directory + "/" + name, pick: pick) } label: { Label { Text(name).foregroundStyle(Theme.text) } icon: { Image(systemName: "folder").foregroundStyle(Theme.soft) } }
             }
             .listRowBackground(Theme.box)
             if folders?.isEmpty == true { Text("No folders in here").foregroundStyle(Theme.soft).listRowBackground(Color.clear) }
@@ -162,11 +166,36 @@ private struct FolderList: View {
         .navigationTitle(Project.name(of: directory))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Use this folder") { pick(directory) } } }
-        .task {
+        .task { await load() }
+        .alert("New folder", isPresented: $naming) {
+            TextField("Name", text: $name)
+            Button("Cancel", role: .cancel) {}
+            Button("Make") { make() }
+        } message: { Text("In \(Project.name(of: directory))") }
+    }
+
+    private func load() async {
+        do {
+            guard let api = app.api else { throw APIError.offline }
+            folders = try await api.folders(in: directory)
+            problem = nil
+        } catch is CancellationError {
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
+    /// Makes the folder and starts the chat in it.
+    private func make() {
+        let name = self.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        guard !name.contains("/"), name != ".", name != ".." else { return problem = "A folder name can't have a slash in it." }
+        guard folders?.contains(name) != true else { return problem = "There is already a folder with that name." }
+        Task {
             do {
                 guard let api = app.api else { throw APIError.offline }
-                folders = try await api.folders(in: directory)
-            } catch is CancellationError {
+                try await api.makeFolder(name, in: directory)
+                pick(directory + "/" + name)
             } catch {
                 problem = error.localizedDescription
             }
@@ -179,23 +208,35 @@ struct SettingsView: View {
     @Environment(ServerStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @AppStorage("look") private var look = Look.system
+    @AppStorage("letters") private var letters = Letters.plain
+    @AppStorage("name") private var name = ""
     @State private var editing = false
     @State private var leaving = false
 
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    row("Your name", "person") { TextField("For the greeting", text: $name).multilineTextAlignment(.trailing).foregroundStyle(Theme.soft).submitLabel(.done).accessibilityIdentifier("name") }
+                }
+                .listRowBackground(Theme.box)
+                Section("Appearance") {
+                    row("Look", "circle.lefthalf.filled") { choice($look) { $0.name } }
+                    row("Letters", "textformat") { choice($letters) { $0.name } }
+                }
+                .listRowBackground(Theme.box)
                 Section("Server") {
-                    LabeledContent("Address", value: app.server.home.host() ?? "")
-                    LabeledContent("Connection", value: state)
-                    Button("Change server") { editing = true }
+                    row("Address", "server.rack") { Text(app.server.home.host() ?? "").foregroundStyle(Theme.soft) }
+                    row("Connection", app.secure ? "lock" : "wifi") { Text(state).foregroundStyle(Theme.soft) }
+                    Button { editing = true } label: {
+                        row("Change server", "arrow.left.arrow.right") { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.soft) }.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
                 .listRowBackground(Theme.box)
-                Section("Look") {
-                    Picker("Look", selection: $look) { ForEach(Look.allCases, id: \.self) { Text($0.name).tag($0) } }.pickerStyle(.segmented).labelsHidden()
-                }
-                .listRowBackground(Theme.box)
-                Section { Button("Sign out", role: .destructive) { leaving = true } } footer: {
+                Section {
+                    Button { leaving = true } label: { Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right").foregroundStyle(Theme.bad) }
+                } footer: {
                     Text("Your chats stay on your server. Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
                 }
                 .listRowBackground(Theme.box)
@@ -204,7 +245,7 @@ struct SettingsView: View {
             .background(Theme.page)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() }.tint(Theme.text).accessibilityIdentifier("close") } }
             .sheet(isPresented: $editing, onDismiss: { app.start() }) { ConnectView(editing: app.server) }
             .confirmationDialog("Sign out and forget this server?", isPresented: $leaving, titleVisibility: .visible) {
                 Button("Sign out", role: .destructive) {
@@ -216,9 +257,23 @@ struct SettingsView: View {
         .tint(Theme.accent)
     }
 
+    private func row<Value: View>(_ title: String, _ symbol: String, @ViewBuilder value: () -> Value) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).foregroundStyle(Theme.text).frame(width: 26)
+            Text(title).foregroundStyle(Theme.text).fixedSize()
+            Spacer(minLength: 8)
+            value()
+        }
+        .frame(minHeight: 30)
+    }
+
+    private func choice<Value: Hashable & CaseIterable>(_ value: Binding<Value>, name: @escaping (Value) -> String) -> some View where Value.AllCases: RandomAccessCollection {
+        Picker("", selection: value) { ForEach(Value.allCases, id: \.self) { Text(name($0)).tag($0) } }.pickerStyle(.menu).labelsHidden().tint(Theme.soft)
+    }
+
     private var state: String {
         switch app.link {
-        case .online: app.secure ? "Connected, encrypted" : "Connected at home"
+        case .online: app.secure ? "Encrypted" : "At home"
         case .connecting: "Connecting…"
         case .offline: "No connection"
         case .refused: "Password refused"

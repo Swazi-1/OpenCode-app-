@@ -5,7 +5,7 @@ struct RootView: View {
     @State private var app: AppModel
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var still
-    @AppStorage("look") private var look = Look.system
+    @AppStorage("letters") private var letters = Letters.plain
     @State private var open = false
     @State private var drag: CGFloat = 0
     @State private var settings = false
@@ -16,6 +16,7 @@ struct RootView: View {
         GeometryReader { space in
             let width = min(330, space.size.width * 0.85)
             let shift = min(max((open ? width : 0) + drag, 0), width)
+            let corner = 46 * shift / width
             ZStack(alignment: .leading) {
                 Sidebar(close: { move(false) }, settings: { settings = true })
                     .frame(width: width)
@@ -25,11 +26,19 @@ struct RootView: View {
                     .id(app.current.id)
                     .accessibilityHidden(open)
                     .overlay {
-                        Color.black.opacity(0.35 * shift / width)
+                        Color.black.opacity(0.3 * shift / width)
                             .ignoresSafeArea()
                             .allowsHitTesting(open)
                             .onTapGesture { move(false) }
                             .accessibilityHidden(true)
+                    }
+                    // Like a card that is pushed aside.
+                    .mask { RoundedRectangle(cornerRadius: corner, style: .continuous).ignoresSafeArea() }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: corner, style: .continuous)
+                            .stroke(Theme.line.opacity(shift > 0 ? 1 : 0), lineWidth: 1)
+                            .ignoresSafeArea()
+                            .allowsHitTesting(false)
                     }
                     .offset(x: shift)
             }
@@ -38,7 +47,7 @@ struct RootView: View {
         .background(Theme.side.ignoresSafeArea())
         .environment(app)
         .tint(Theme.accent)
-        .preferredColorScheme(look.scheme)
+        .environment(\.letters, letters.design)
         .sheet(isPresented: $settings) { SettingsView().environment(app) }
         .alert("That didn't work", isPresented: Binding(get: { app.problem != nil }, set: { if !$0 { app.problem = nil } })) {
             Button("OK") {}
@@ -82,10 +91,4 @@ struct RootView: View {
                 move(end > width / 2)
             }
     }
-}
-
-enum Look: String, CaseIterable {
-    case system, light, dark
-    var scheme: ColorScheme? { switch self { case .system: nil; case .light: .light; case .dark: .dark } }
-    var name: String { switch self { case .system: "Automatic"; case .light: "Light"; case .dark: "Dark" } }
 }

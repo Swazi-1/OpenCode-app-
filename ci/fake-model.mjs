@@ -28,7 +28,11 @@ http
     let body = ""
     for await (const part of req) body += part
     if (req.method !== "POST") return res.end(JSON.stringify({ object: "list", data: [{ id: "tiny", object: "model" }] }))
-    const { messages = [], tools = [], stream } = JSON.parse(body || "{}")
+    const { messages = [], tools = [], stream, model } = JSON.parse(body || "{}")
+    if (model === "used-up") {
+      res.writeHead(429, { "content-type": "application/json", "retry-after": "3900" })
+      return res.end(JSON.stringify({ type: "error", error: { type: "FreeLimitGoActiveError", message: "Free usage limit reached. This workspace has OpenCode Go." }, metadata: { workspace: "org_test", reason: "go_active" } }))
+    }
     const words = (m) => (typeof m?.content === "string" ? m.content : (m?.content ?? []).map((p) => p.text ?? "").join(" "))
     const said = words(messages.findLast((m) => m.role === "user")).trim()
     const ran = messages.at(-1)?.role === "tool"

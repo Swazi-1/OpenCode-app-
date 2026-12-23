@@ -20,7 +20,7 @@ final class AppModel {
     private(set) var hasMore = false
     /// Found by searching. nil while there is no search.
     private(set) var found: [Chat]?
-    private(set) var current: ChatModel! = nil
+    private(set) var current: ChatModel! = nil { didSet { keep(oldValue) } }
     var problem: String?
 
     /// The model for new chats: the last one picked on this phone.
@@ -28,6 +28,8 @@ final class AppModel {
     private(set) var recent: [ModelRef] { didSet { Self.store(recent, "recentModels") } }
 
     @ObservationIgnored private(set) var api: API?
+    /// The last few open chats, so going back to one is instant.
+    @ObservationIgnored private var kept: [ChatModel] = []
     @ObservationIgnored private var next: String?
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var listJob: Task<Void, Never>?
@@ -232,11 +234,17 @@ final class AppModel {
         chats.removeAll { $0.id == id }
         found?.removeAll { $0.id == id }
         if current.chat?.id == id { newChat() }
+        kept.removeAll { $0.chat?.id == id }
     }
 
     func open(_ chat: Chat) {
         guard chat.id != current.chat?.id else { return }
-        current = ChatModel(app: self, chat: chat)
+        if let known = kept.first(where: { $0.chat?.id == chat.id }) {
+            known.chat = chat
+            current = known
+        } else {
+            current = ChatModel(app: self, chat: chat)
+        }
         current.running(running)
         current.reload()
         Task {
@@ -246,6 +254,11 @@ final class AppModel {
                 change(chat.id) { $0.viewed = idle }
             }
         }
+    }
+
+    private func keep(_ old: ChatModel?) {
+        guard let old, old !== current, let id = old.chat?.id else { return }
+        kept = Array(([old] + kept.filter { $0.chat?.id != id && $0 !== current }).prefix(6))
     }
 
     func newChat(in directory: String? = nil) {

@@ -6,42 +6,54 @@ import UniformTypeIdentifiers
 struct Composer: View {
     @Bindable var chat: ChatModel
     var typing: FocusState<Bool>.Binding
+    let isTyping: Bool
     @Environment(AppModel.self) private var app
-    @State private var picking = false
     @State private var photos = false
     @State private var photo: [PhotosPickerItem] = []
     @State private var camera = false
     @State private var files = false
 
+    /// One slim line while nothing is being written, as in the Claude app.
+    private var isWide: Bool { isTyping || chat.isEmpty || !chat.draft.isEmpty || !chat.uploads.isEmpty }
+
     var body: some View {
         VStack(spacing: 8) {
             if !suggestions.isEmpty { commandList }
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
                 if !chat.uploads.isEmpty { uploads }
-                TextField("Ask OpenCode", text: $chat.draft, axis: .vertical)
-                    .lineLimit(1...8)
-                    .font(.body)
-                    .foregroundStyle(Theme.text)
-                    .focused(typing)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 14)
-                    .padding(.bottom, 6)
-                    .accessibilityIdentifier("message")
-                HStack(spacing: 4) {
-                    addMenu
-                    modelButton
-                    Spacer(minLength: 4)
-                    if chat.isRunning, !chat.canSend { stopButton } else { sendButton }
+                HStack(spacing: 8) {
+                    if !isWide { addMenu }
+                    TextField("Ask OpenCode", text: $chat.draft, axis: .vertical)
+                        .lineLimit(1...8)
+                        .font(.body)
+                        .foregroundStyle(Theme.text)
+                        .focused(typing)
+                        .padding(.leading, isWide ? 18 : 2)
+                        .padding(.trailing, isWide ? 18 : 0)
+                        .padding(.top, isWide ? 16 : 0)
+                        .padding(.bottom, isWide ? 10 : 0)
+                        .accessibilityIdentifier("message")
+                    if !isWide { mainButton }
                 }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 8)
+                .padding(isWide ? 0 : 8)
+                if isWide {
+                    HStack(spacing: 8) {
+                        addMenu
+                        modelButton
+                        Spacer(minLength: 4)
+                        mainButton
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
+                }
             }
-            .background(Theme.box, in: RoundedRectangle(cornerRadius: 26))
-            .overlay { RoundedRectangle(cornerRadius: 26).stroke(Theme.line, lineWidth: 1) }
-            .contentShape(RoundedRectangle(cornerRadius: 26))
+            .background(Theme.field, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Theme.line, lineWidth: 1) }
+            .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
             .onTapGesture { typing.wrappedValue = true }
+            .animation(.snappy(duration: 0.22), value: isWide)
         }
-        .sheet(isPresented: $picking) { ModelPicker(chat: chat).environment(app) }
+        .sheet(isPresented: $chat.isPicking) { ModelPicker(chat: chat).environment(app) }
         .photosPicker(isPresented: $photos, selection: $photo, maxSelectionCount: 8, matching: .images)
         .onChange(of: photo) { addPhotos() }
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true, onCompletion: addFiles)
@@ -57,50 +69,50 @@ struct Composer: View {
                 if let image = UIPasteboard.general.image { add(picture: image) } else { app.problem = "There is no picture to paste." }
             }
         } label: {
-            Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(Theme.text).frame(width: 40, height: 40).contentShape(Circle())
+            Image(systemName: "plus").font(.system(size: 18, weight: .regular)).foregroundStyle(Theme.text).frame(width: 40, height: 40).background(Theme.chip, in: Circle())
         }
         .accessibilityLabel("Add")
         .accessibilityIdentifier("add")
     }
 
     private var modelButton: some View {
-        Button { picking = true } label: {
+        Button { chat.isPicking = true } label: {
             HStack(spacing: 5) {
                 Text(app.model(chat.model)?.name ?? chat.model?.id ?? "Choose a model").foregroundStyle(Theme.text).lineLimit(1)
                 if let effort = chat.model?.effort { Text(effort.capitalizedFirst).foregroundStyle(Theme.soft).lineLimit(1).fixedSize() }
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(Theme.soft)
             }
             .font(.subheadline)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 16)
             .frame(height: 40)
-            .contentShape(Rectangle())
+            .background(Theme.chip, in: Capsule())
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(Press())
         .accessibilityLabel("Model: " + (app.model(chat.model)?.name ?? "none"))
         .accessibilityIdentifier("model")
     }
 
-    private var sendButton: some View {
-        Button {
+    /// Stop while the AI works, otherwise send.
+    private var mainButton: some View {
+        let stops = chat.isRunning && !chat.canSend, ready = stops || chat.canSend
+        return Button {
+            if stops { return chat.stop() }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            // The keyboard makes room for the answer.
+            typing.wrappedValue = false
             chat.send()
         } label: {
-            Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(.white).frame(width: 38, height: 38)
-                .background(chat.canSend ? Theme.accent : Theme.accent.opacity(0.35), in: Circle())
+            Image(systemName: stops ? "stop.fill" : "arrow.up")
+                .font(.system(size: stops ? 14 : 17, weight: .bold))
+                .contentTransition(.symbolEffect(.replace))
+                .foregroundStyle(ready ? Theme.page : Theme.soft)
+                .frame(width: 40, height: 40)
+                .background(ready ? Theme.text : Theme.chip, in: Circle())
         }
-        .buttonStyle(.plain)
-        .disabled(!chat.canSend)
-        .accessibilityLabel("Send")
-        .accessibilityIdentifier("send")
-    }
-
-    private var stopButton: some View {
-        Button { chat.stop() } label: {
-            Image(systemName: "stop.fill").font(.system(size: 14, weight: .bold)).foregroundStyle(Theme.page).frame(width: 38, height: 38).background(Theme.text, in: Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Stop")
-        .accessibilityIdentifier("stop")
+        .buttonStyle(Press())
+        .disabled(!ready)
+        .accessibilityLabel(stops ? "Stop" : "Send")
+        .accessibilityIdentifier(stops ? "stop" : "send")
     }
 
     // MARK: Commands
@@ -131,7 +143,7 @@ struct Composer: View {
             .padding(.vertical, 6)
         }
         .frame(maxHeight: min(CGFloat(suggestions.count) * 56 + 12, 240))
-        .background(Theme.box, in: RoundedRectangle(cornerRadius: 20))
+        .background(Theme.field, in: RoundedRectangle(cornerRadius: 20))
         .overlay { RoundedRectangle(cornerRadius: 20).stroke(Theme.line, lineWidth: 1) }
     }
 

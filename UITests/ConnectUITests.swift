@@ -65,29 +65,55 @@ final class ConnectUITests: XCTestCase {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
 
+    private func bubble(_ text: String) -> XCUIElement { app.descendants(matching: .any)["You: " + text].firstMatch }
+
+    /// Really on the screen: below the bar on top and above the message box.
+    private func assertOnScreen(_ element: XCUIElement, _ what: String, line: UInt = #line) {
+        XCTAssertTrue(element.waitForExistence(timeout: 10), what, line: line)
+        let box = app.descendants(matching: .any)["message"].firstMatch.frame, menu = app.buttons["chats"].frame
+        XCTAssertGreaterThanOrEqual(element.frame.minY, menu.maxY - 2, "\(what) is hidden on top", line: line)
+        XCTAssertLessThanOrEqual(element.frame.maxY, box.minY + 2, "\(what) is hidden behind the message box", line: line)
+    }
+
+    private func answer(_ text: String) -> XCUIElement { app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", text)).firstMatch }
+
+    private func send(_ text: String) {
+        let box = app.descendants(matching: .any)["message"].firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 20))
+        box.tap()
+        box.typeText(text)
+        app.buttons["send"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8), "the keyboard goes away after sending")
+    }
+
+    private func pick(_ model: String) {
+        XCTAssertTrue(app.staticTexts[model].firstMatch.waitForExistence(timeout: 20))
+        app.staticTexts[model].firstMatch.tap()
+    }
+
+    @MainActor
     func testChat() async throws {
         connect(address: env["SERVER"]!, password: env["PASSWORD"]!)
         let box = app.descendants(matching: .any)["message"].firstMatch
         XCTAssertTrue(box.waitForExistence(timeout: 40))
         XCTAssertEqual(app.webViews.count, 0)
-        sleep(4)
+        sleep(3)
         shot("03-new-chat")
 
-        // Pick a model
         app.buttons["model"].tap()
         XCTAssertTrue(app.staticTexts["Other 2"].firstMatch.waitForExistence(timeout: 20))
         shot("04-models")
-        app.staticTexts["Other 2"].firstMatch.tap()
+        pick("Other 2")
 
-        // Send and get an answer
-        XCTAssertTrue(box.waitForExistence(timeout: 10))
-        box.tap()
-        box.typeText("hello from the phone")
-        shot("05-typed")
-        app.buttons["send"].tap()
+        // Send and get an answer. Nothing may slip behind the message box, not while it is written and not after.
+        send("hello from the phone")
+        shot("05-sent")
+        assertOnScreen(bubble("hello from the phone"), "the question")
         XCTAssertTrue(has("Hello from the test model"))
-        XCTAssertTrue(app.otherElements["working"].waitForNonExistence(timeout: 40))
+        XCTAssertTrue(app.descendants(matching: .any)["working"].firstMatch.waitForNonExistence(timeout: 40))
+        assertOnScreen(answer("Hello from the test model"), "the finished answer")
         sleep(2)
+        assertOnScreen(bubble("hello from the phone"), "the question after the answer")
         shot("06-answer")
 
         // The website has the same chat
@@ -95,25 +121,55 @@ final class ConnectUITests: XCTestCase {
         let id = try XCTUnwrap(((list["data"] as? [[String: Any]])?.first)?["id"] as? String)
         let messages = try await server("GET", "api/session/\(id)/message")["data"] as? [[String: Any]] ?? []
         XCTAssertEqual(messages.filter { $0["type"] as? String == "user" }.map { $0["text"] as? String }, ["hello from the phone"])
-        let answer = try XCTUnwrap(messages.first { $0["type"] as? String == "assistant" })
-        XCTAssertEqual((answer["model"] as? [String: Any])?["id"] as? String, "other")
+        let reply = try XCTUnwrap(messages.first { $0["type"] as? String == "assistant" })
+        XCTAssertEqual((reply["model"] as? [String: Any])?["id"] as? String, "other")
 
         // What is written on the website shows up here
         _ = try await server("POST", "api/session/\(id)/prompt", ["text": "use tools from the website"])
-        XCTAssertTrue(has("Say that it works") || has("Ran a command", 20))
         XCTAssertTrue(has("Ran a command"))
-        sleep(4)
+        XCTAssertTrue(app.descendants(matching: .any)["working"].firstMatch.waitForNonExistence(timeout: 40))
+        sleep(1)
+        assertOnScreen(bubble("use tools from the website"), "the question from the website")
         shot("07-from-the-website")
 
-        // The chat list
+        // A model whose free use is gone says so clearly, and another one can be picked right there
+        app.buttons["chat-menu"].tap()
+        app.buttons["Choose a model"].tap()
+        pick("Used up 3")
+        send("one more")
+        let another = app.buttons["Choose another model"]
+        XCTAssertTrue(another.waitForExistence(timeout: 30))
+        XCTAssertTrue(has("This free model has reached its limit"))
+        shot("08-limit")
+        another.tap()
+        pick("Tiny 1")
+        sleep(2)
+        let info = try await server("GET", "api/session/\(id)")["data"] as? [String: Any]
+        XCTAssertEqual((info?["model"] as? [String: Any])?["id"] as? String, "tiny", "the server hears about the new model at once")
+
+        // The chat list and the settings, light and dark
         app.buttons["chats"].tap()
         XCTAssertTrue(app.buttons["chat"].firstMatch.waitForExistence(timeout: 10))
         sleep(1)
-        shot("08-chat-list")
+        shot("09-chat-list")
         app.buttons["settings"].tap()
         sleep(1)
-        shot("09-settings")
-        app.buttons["Done"].tap()
+        shot("10-settings")
+        app.buttons["Automatic"].firstMatch.tap()
+        app.buttons["Light"].firstMatch.tap()
+        sleep(1)
+        shot("11-settings-light")
+        app.buttons["close"].firstMatch.tap()
+        sleep(1)
+        shot("12-chat-list-light")
+        app.buttons["chat"].firstMatch.tap()
+        sleep(1)
+        shot("13-chat-light")
+        app.buttons["chats"].tap()
+        app.buttons["settings"].tap()
+        app.buttons["Light"].firstMatch.tap()
+        app.buttons["Dark"].firstMatch.tap()
+        app.buttons["close"].firstMatch.tap()
 
         // Closing and opening the app keeps the login, and the chat is still there
         app.terminate()
@@ -123,12 +179,12 @@ final class ConnectUITests: XCTestCase {
         app.buttons["chats"].tap()
         XCTAssertTrue(app.buttons["chat"].firstMatch.waitForExistence(timeout: 20))
         app.buttons["chat"].firstMatch.tap()
-        XCTAssertTrue(has("Hello from the test model"))
+        XCTAssertTrue(has("This free model has reached its limit"))
         sleep(1)
-        shot("10-reopened")
+        shot("14-reopened")
         XCUIDevice.shared.orientation = .landscapeLeft
         sleep(2)
-        shot("11-landscape")
+        shot("15-landscape")
         XCUIDevice.shared.orientation = .portrait
     }
 }

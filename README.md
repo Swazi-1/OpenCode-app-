@@ -10,7 +10,7 @@ The chats live on your server, so the app and the website always show the same h
 - Commands such as `/persist`, photos, files, search, rename, archive and delete.
 - Type the server's address once; the login is kept in the iPhone's Keychain.
 - Works away from home through your own server, encrypted. No extra app or account.
-- iOS 17 or newer, including iOS 27 on the iPhone 11.
+- iOS 18 or newer, including iOS 27 on the iPhone 11.
 
 Not made by or connected to the OpenCode team.
 

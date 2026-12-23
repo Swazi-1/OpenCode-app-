@@ -127,7 +127,41 @@ final class ChatTests: XCTestCase {
             Message(json: ["id": "a", "type": "assistant", "time": ["created": .number(1), "completed": .number(2)], "content": [], "error": error])!,
             Message(json: ["id": "b", "type": "idle", "time": ["created": .number(2)], "outcome": "failed", "error": error])!,
         ], next: nil, waiting: [])
-        XCTAssertEqual(chat.rows, [.failure(id: "a-error", "No credit")])
+        XCTAssertEqual(chat.rows, [.failure(id: "a-error", Problem(text: "No credit"))])
+    }
+
+    func testUsedUpModelIsExplained() {
+        let problem = Problem(json: ["type": "provider.go-active", "message": "OpenCode Go is active. Switch to an OpenCode Go model to keep going."])
+        XCTAssertEqual(problem?.needsModel, true)
+        XCTAssertTrue(problem?.text.hasPrefix("This free model has reached its limit.") == true)
+        XCTAssertEqual(Problem(json: ["type": "unknown", "message": "x"]), Problem(text: "x"))
+        XCTAssertNil(Problem(json: .null))
+    }
+
+    // MARK: The page
+
+    func testLastQuestionStandsOnTop() {
+        func user(_ id: String, waiting: Bool = false) -> Row { .user(id: id, text: id, files: [], waiting: waiting) }
+        func text(_ id: String) -> Row { .text(id: id, id, typing: false) }
+        func split(_ rows: [Row], running: Bool = false) -> [[String]] {
+            let parts = rows.turn(isRunning: running, limit: 4)
+            return [parts.before.map(\.id), parts.turn.map(\.id)]
+        }
+        XCTAssertEqual(split([user("a"), text("b"), user("c"), text("d")]), [["a", "b"], ["c", "d"]])
+        // A new question starts a page of its own at once, but not in the middle of an answer.
+        XCTAssertEqual(split([user("a"), text("b"), user("c", waiting: true)]), [["a", "b"], ["c"]])
+        XCTAssertEqual(split([user("a"), text("b"), user("c", waiting: true)], running: true), [[], ["a", "b", "c"]])
+        XCTAssertEqual(split([user("a"), text("b"), text("c"), text("d"), text("e")]), [["a"], ["b", "c", "d", "e"]])
+        XCTAssertEqual(split([text("a"), text("b")]), [[], ["a", "b"]])
+        XCTAssertEqual(split([]), [[], []])
+    }
+
+    func testGreeting() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let noon = Date(timeIntervalSince1970: 43_200)
+        XCTAssertEqual(ChatPage.greeting(noon, calendar: calendar), "Good afternoon")
+        XCTAssertEqual(ChatPage.greeting(noon, name: " Sam ", calendar: calendar), "Afternoon, Sam")
     }
 
     // MARK: Commands, questions, lists

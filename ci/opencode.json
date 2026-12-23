@@ -5,8 +5,21 @@
     "test": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "Test",
-      "options": { "baseURL": "http://127.0.0.1:6470/v1", "apiKey": "none" },
-      "models": { "tiny": { "name": "Tiny 1" }, "other": { "name": "Other 2" } }
+      "options": {
+        "baseURL": "http://127.0.0.1:6470/v1",
+        "apiKey": "none"
+      },
+      "models": {
+        "tiny": {
+          "name": "Tiny 1"
+        },
+        "other": {
+          "name": "Other 2"
+        },
+        "used-up": {
+          "name": "Used up 3"
+        }
+      }
     }
   }
 }

@@ -6,7 +6,7 @@ struct Message: Identifiable, Equatable, Sendable {
         case assistant(Reply)
         /// A small grey line, such as "Chat summarized".
         case note(String, symbol: String)
-        case failure(String)
+        case failure(Problem)
         /// Known, but not shown.
         case hidden
     }
@@ -49,16 +49,40 @@ struct Message: Identifiable, Equatable, Sendable {
         case "compaction":
             switch json["status"].string {
             case "running": return .note("Summarizing the chat…", symbol: "arrow.down.right.and.arrow.up.left")
-            case "failed": return .failure("The chat could not be summarized. " + (json["error"]["message"].text ?? ""))
+            case "failed": return .failure(Problem(text: "The chat could not be summarized. " + (json["error"]["message"].text ?? "")))
             default: return .note("Chat summarized to make room", symbol: "arrow.down.right.and.arrow.up.left")
             }
         case "idle":
             switch json["outcome"].string {
             case "interrupted": return .note("Stopped", symbol: "stop.circle")
-            case "failed": return .failure(json["error"]["message"].text ?? "The AI stopped with an error.")
+            case "failed": return .failure(Problem(json: json["error"]) ?? Problem(text: "The AI stopped with an error."))
             default: return .hidden
             }
         default: return .hidden
+        }
+    }
+}
+
+/// Why the AI could not go on.
+struct Problem: Equatable, Sendable {
+    var text: String
+    /// The model may not be used any more for now. Another one helps.
+    var needsModel = false
+
+    init(text: String, needsModel: Bool = false) {
+        self.text = text
+        self.needsModel = needsModel
+    }
+
+    init?(json: JSON) {
+        guard let message = json["message"].text else { return nil }
+        switch json["type"].string {
+        // The server says "OpenCode Go is active", which hides what happened.
+        case "provider.go-active":
+            self.init(text: "This free model has reached its limit. Pick a model from your OpenCode Go plan, or try again later.", needsModel: true)
+        case "provider.free-limit", "provider.go-limit", "provider.go-access", "provider.budget-limit", "provider.model-budget-limit":
+            self.init(text: message, needsModel: true)
+        default: self.init(text: message)
         }
     }
 }
@@ -67,7 +91,7 @@ struct Message: Identifiable, Equatable, Sendable {
 struct Reply: Equatable, Sendable {
     var model: ModelRef?
     var parts: [Part] = []
-    var error: String?
+    var error: Problem?
     var retry: String?
     var completed: Double?
 
@@ -76,7 +100,7 @@ struct Reply: Equatable, Sendable {
     init(json: JSON) {
         model = ModelRef(json: json["model"])
         parts = json["content"].array.compactMap(Part.init(json:))
-        error = json["error"]["message"].text
+        error = Problem(json: json["error"])
         retry = json["retry"]["error"]["message"].text
         completed = json["time"]["completed"].double
     }

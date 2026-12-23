@@ -215,6 +215,19 @@ struct API: Sendable {
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
+    /// The server has no call for this, so it runs one harmless command.
+    func makeFolder(_ name: String, in directory: String) async throws {
+        let path = (directory == "/" ? "" : directory) + "/" + name
+        let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        var shell = try await send("POST", "api/shell", query: place(directory), body: ["command": .string("mkdir -- " + quoted), "timeout": .number(10_000)])["data"]
+        guard let id = shell["id"].text else { throw APIError.server(status: 200, message: "The folder could not be made.") }
+        for _ in 0..<60 where shell["status"].string == "running" {
+            try await Task.sleep(for: .milliseconds(100))
+            shell = try await get("api/shell/\(id)", query: place(directory))["data"]
+        }
+        guard shell["exit"].int == 0 else { throw APIError.server(status: 200, message: "The folder could not be made here.") }
+    }
+
     // MARK: Live
 
     /// What happens on the server while it happens. Ends with an error when the connection is lost.

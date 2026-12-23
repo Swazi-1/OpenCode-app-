@@ -144,7 +144,7 @@ struct MarkdownView: View, Equatable {
     let text: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 13) {
             ForEach(Array(Block.parse(text).enumerated()), id: \.offset) { BlockView(block: $0.element).equatable() }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -153,20 +153,23 @@ struct MarkdownView: View, Equatable {
 
 private struct BlockView: View, Equatable {
     let block: Block
+    @Environment(\.letters) private var letters
+
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.block == b.block }
 
     var body: some View {
         switch block {
         case let .paragraph(text): words(text)
         case let .heading(level, text):
             Text(Block.inline(text))
-                .font(.system(level == 1 ? .title2 : level == 2 ? .title3 : .headline, design: .serif).weight(.semibold))
+                .font(.system(level == 1 ? .title2 : level == 2 ? .title3 : .headline, design: letters).weight(.semibold))
                 .foregroundStyle(Theme.text)
                 .textSelection(.enabled)
                 .padding(.top, level < 3 ? 6 : 2)
                 .accessibilityAddTraits(.isHeader)
         case let .item(depth, mark, text):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(mark).font(Theme.reading).foregroundStyle(Theme.soft).frame(minWidth: 16, alignment: .trailing)
+                Text(mark).font(.system(.body, design: letters)).foregroundStyle(Theme.soft).frame(minWidth: 16, alignment: .trailing)
                 words(text)
             }
             .padding(.leading, CGFloat(depth) * 14)
@@ -183,8 +186,8 @@ private struct BlockView: View, Equatable {
 
     private func words(_ text: String) -> some View {
         Text(Block.inline(text))
-            .font(Theme.reading)
-            .lineSpacing(4)
+            .font(.system(.body, design: letters))
+            .lineSpacing(5)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -196,7 +199,7 @@ private struct BlockView: View, Equatable {
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { cell in
                             Text(Block.inline(cell.element))
-                                .font(.system(.subheadline, design: .serif).weight(place == 0 ? .semibold : .regular))
+                                .font(.system(.subheadline, design: letters).weight(place == 0 ? .semibold : .regular))
                                 .frame(maxWidth: 240, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }

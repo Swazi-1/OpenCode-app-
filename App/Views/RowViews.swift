@@ -13,27 +13,44 @@ struct RowView: View, Equatable {
         case let .work(_, steps, busy): WorkView(steps: steps, busy: busy)
         case let .note(_, text, symbol):
             Label(text, systemImage: symbol).font(.footnote).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .center).multilineTextAlignment(.center)
-        case let .failure(_, text):
-            Label(text, systemImage: "exclamationmark.triangle")
-                .font(.subheadline)
-                .foregroundStyle(Theme.bad)
-                .textSelection(.enabled)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.bad.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+        case let .failure(_, problem): FailureCard(problem: problem)
         case let .end(_, answer, _):
             HStack(spacing: 2) {
                 CopyButton(text: answer)
                 ShareLink(item: answer) {
-                    Image(systemName: "square.and.arrow.up").font(.footnote).foregroundStyle(Theme.soft).frame(width: 34, height: 30).contentShape(Rectangle())
+                    Image(systemName: "square.and.arrow.up").font(.system(size: 15)).foregroundStyle(Theme.soft).frame(width: 38, height: 34).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Share")
                 if let model { Text(model).font(.caption).foregroundStyle(Theme.soft).padding(.leading, 6) }
                 Spacer()
             }
-            .padding(.leading, -9)
+            .padding(.leading, -10)
+            .padding(.top, -8)
         }
+    }
+}
+
+private struct FailureCard: View {
+    let problem: Problem
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(problem.text, systemImage: problem.needsModel ? "hourglass" : "exclamationmark.triangle")
+                .font(.subheadline)
+                .foregroundStyle(problem.needsModel ? Theme.text : Theme.bad)
+                .textSelection(.enabled)
+            if problem.needsModel {
+                Button { app.current.isPicking = true } label: {
+                    Text("Choose another model").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.page).padding(.horizontal, 16).frame(height: 38).background(Theme.text, in: Capsule())
+                }
+                .buttonStyle(Press())
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(problem.needsModel ? Theme.box : Theme.bad.opacity(0.12), in: RoundedRectangle(cornerRadius: 18))
     }
 }
 
@@ -51,8 +68,8 @@ private struct UserBubble: View {
                     .foregroundStyle(Theme.text)
                     .textSelection(.enabled)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 20))
+                    .padding(.vertical, 12)
+                    .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
         }
         .opacity(waiting ? 0.6 : 1)
@@ -186,7 +203,7 @@ struct WorkView: View {
             if text.isEmpty {
                 Label(done ? "Thought" : "Thinking…", systemImage: "brain").font(.footnote).foregroundStyle(Theme.soft).padding(.vertical, 6)
             } else {
-                Text(Block.inline(text)).font(.system(.footnote, design: .serif).italic()).foregroundStyle(Theme.soft).textSelection(.enabled).padding(.vertical, 6)
+                Text(Block.inline(text)).font(.footnote).foregroundStyle(Theme.soft).textSelection(.enabled).padding(.vertical, 6)
             }
         case let .tool(call):
             Button { detail = call } label: {

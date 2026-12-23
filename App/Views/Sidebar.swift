@@ -8,53 +8,20 @@ struct Sidebar: View {
     @State private var renaming: Chat?
     @State private var title = ""
     @State private var deleting: Chat?
+    @FocusState private var searching: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Spark(size: 22)
-                Text("OpenCode").font(.system(.title2, design: .serif).weight(.medium)).foregroundStyle(Theme.text)
-                Spacer()
-                RoundButton(symbol: "gearshape", label: "Settings", action: settings).accessibilityIdentifier("settings")
-            }
-            .padding(.leading, 18)
-            .padding(.trailing, 8)
-
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Theme.soft)
-                TextField("Search chats", text: $search)
-                    .autocorrectionDisabled()
-                    .submitLabel(.search)
-                    .accessibilityIdentifier("search")
-                if !search.isEmpty {
-                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.soft) }.accessibilityLabel("Clear search")
-                }
-            }
-            .font(.subheadline)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(Theme.bubble.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-
-            Button {
-                app.newChat()
-                close()
-            } label: {
-                Label("New chat", systemImage: "plus.circle.fill")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(Theme.accent)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("new-chat")
-
+            Text("OpenCode")
+                .font(.system(.title, design: .serif).weight(.medium))
+                .foregroundStyle(Theme.text)
+                .padding(.horizontal, 22)
+                .frame(height: 56)
+            Rectangle().fill(Theme.line.opacity(0.5)).frame(height: 0.5)
             list
+            Rectangle().fill(Theme.line.opacity(0.5)).frame(height: 0.5)
+            foot
         }
-        .padding(.top, 4)
         .background(Theme.side)
         .onChange(of: search) { app.search(search) }
         .alert("Rename chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { chat in
@@ -67,16 +34,55 @@ struct Sidebar: View {
         } message: { Text("“\($0.name)” also disappears from the website.") }
     }
 
+    /// Settings, search and new chat, within reach of the thumb.
+    private var foot: some View {
+        HStack(spacing: 10) {
+            RoundButton(symbol: "gearshape", label: "Settings", action: settings).accessibilityIdentifier("settings")
+            HStack(spacing: 6) {
+                TextField("Search", text: $search)
+                    .focused($searching)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .foregroundStyle(Theme.text)
+                    .accessibilityIdentifier("search")
+                if !search.isEmpty || searching {
+                    Button {
+                        search = ""
+                        searching = false
+                    } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.soft).frame(width: 30, height: 44) }
+                        .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.leading, 18)
+            .padding(.trailing, 8)
+            .frame(height: 44)
+            .background(Theme.field.opacity(0.55), in: Capsule())
+            .overlay { Capsule().stroke(Theme.line.opacity(0.7), lineWidth: 0.5) }
+            Button {
+                app.newChat()
+                close()
+            } label: {
+                Image(systemName: "square.and.pencil").font(.system(size: 18, weight: .medium)).foregroundStyle(Theme.page).frame(width: 46, height: 46).background(Theme.text, in: Circle())
+            }
+            .buttonStyle(Press())
+            .accessibilityLabel("New chat")
+            .accessibilityIdentifier("new-chat")
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+
     private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 ForEach(Self.groups(app.found ?? app.chats), id: \.name) { group in
                     Text(group.name)
-                        .font(.footnote.weight(.medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(Theme.soft)
-                        .padding(.horizontal, 18)
-                        .padding(.top, 14)
-                        .padding(.bottom, 4)
+                        .padding(.horizontal, 22)
+                        .padding(.top, 20)
+                        .padding(.bottom, 6)
                     ForEach(group.chats) { row($0) }
                 }
                 if app.found == nil, app.hasMore {
@@ -97,7 +103,7 @@ struct Sidebar: View {
             close()
         } label: {
             HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text(chat.name).font(.body).foregroundStyle(Theme.text).lineLimit(1)
                     if !chat.directory.isEmpty, chat.directory != app.home {
                         Text(Project.name(of: chat.directory)).font(.caption).foregroundStyle(Theme.soft).lineLimit(1)
@@ -111,12 +117,12 @@ struct Sidebar: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(isOpen ? Theme.bubble : .clear, in: RoundedRectangle(cornerRadius: 12))
+            .frame(minHeight: 46)
+            .background(isOpen ? Theme.bubble : .clear, in: RoundedRectangle(cornerRadius: 14))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 6)
+        .buttonStyle(Press())
+        .padding(.horizontal, 10)
         .accessibilityIdentifier("chat")
         .contextMenu {
             Button("Rename", systemImage: "pencil") {

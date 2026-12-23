@@ -22,6 +22,8 @@ final class ChatModel: Identifiable {
     /// Goes up when a message is sent, so the page can scroll down.
     private(set) var sent = 0
 
+    /// The list of models is open.
+    var isPicking = false
     var draft = ""
     var uploads: [Upload] = []
     /// Picked here, and told to the server with the next message.
@@ -30,6 +32,7 @@ final class ChatModel: Identifiable {
     @ObservationIgnored private var timeline = Timeline()
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var asking: Task<Void, Never>?
+    @ObservationIgnored private var telling: Task<Void, Never>?
 
     init(app: AppModel, chat: Chat?) {
         self.app = app
@@ -42,9 +45,19 @@ final class ChatModel: Identifiable {
     var isBusy: Bool { isRunning || isWaiting }
     var isEmpty: Bool { chat == nil && rows.isEmpty }
 
+    /// The server hears about it at once, so a /persist run that waits for another model goes on.
     func pick(_ ref: ModelRef) {
         choice = ref
         app.picked(ref)
+        guard let id = chat?.id, !isRunning else { return }
+        telling?.cancel()
+        telling = Task {
+            // Model and thinking level are often picked right after each other.
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, choice == ref, let api = app.api, (try? await api.choose(id, model: ref)) != nil, choice == ref else { return }
+            chat?.model = ref
+            choice = nil
+        }
     }
 
     private func show() {

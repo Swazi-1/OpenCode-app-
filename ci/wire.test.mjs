@@ -52,7 +52,7 @@ test("a chat from the app, as the website sees it", { timeout: 120000 }, async (
     const all = (await call("GET", "api/model?" + place)).data.filter((m) => m.providerID === "test")
     return all.length && all
   })
-  assert.deepEqual(models.map((m) => m.name).sort(), ["Other 2", "Tiny 1"])
+  assert.deepEqual(models.map((m) => m.name).sort(), ["Other 2", "Tiny 1", "Used up 3"])
   assert.equal((await call("GET", "api/model/default?" + place)).data?.id, "tiny")
   assert.ok(Array.isArray((await call("GET", "api/provider?" + place)).data))
   assert.ok(Array.isArray((await call("GET", "api/command?" + place)).data))

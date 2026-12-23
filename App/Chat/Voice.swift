@@ -65,6 +65,45 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     }
 }
 
+/// Everything said while the microphone is on. After a pause the system starts again with an empty text,
+/// so what was said before the pause has to be kept here.
+struct Spoken {
+    private var kept: [String] = []
+    private var current = ""
+    private var isClosed = false
+    private var last = Date.distantPast
+
+    var text: String { (kept + [current]).filter { !$0.isEmpty }.joined(separator: " ") }
+
+    /// `closes` is true when the system says that this piece of speech is finished.
+    mutating func hear(_ new: String, closes: Bool, at time: Date = .now) {
+        let new = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The last result can be empty; that must not wipe what was said.
+        guard !new.isEmpty else { return isClosed = isClosed || closes }
+        if startsAgain(new, at: time) {
+            kept.append(current)
+            isClosed = false
+        } else if Self.words(new).count > Self.words(current).count {
+            isClosed = false // the same piece just went on
+        }
+        current = new
+        isClosed = isClosed || closes
+        last = time
+    }
+
+    private func startsAgain(_ new: String, at time: Date) -> Bool {
+        let old = Self.words(current), next = Self.words(new)
+        guard !old.isEmpty else { return false }
+        if isClosed { return !next.starts(with: old) }
+        // Not every pause is announced. A text that suddenly loses half its words is a new one, not a correction.
+        return next.count * 2 <= old.count && (old.count >= 4 || time.timeIntervalSince(last) > 1)
+    }
+
+    private static func words(_ text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+}
+
 /// Turns speech into text for the message box. On the phone itself when it can.
 @MainActor
 @Observable
@@ -74,6 +113,7 @@ final class Dictation {
     @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored private var task: SFSpeechRecognitionTask?
     @ObservationIgnored private var session = 0
+    @ObservationIgnored private var spoken = Spoken()
 
     struct Problem: LocalizedError { var errorDescription: String? }
 
@@ -102,10 +142,14 @@ final class Dictation {
         session += 1
         let mine = session
         isOn = true
-        task = Self.listen(recognizer, request) { [weak self] text, ended in
+        spoken = Spoken()
+        task = Self.listen(recognizer, request) { [weak self] text, closes, ended in
             Task { @MainActor in
                 guard let self, self.session == mine, self.isOn else { return }
-                if let text { heard(text) }
+                if let text {
+                    self.spoken.hear(text, closes: closes)
+                    heard(self.spoken.text)
+                }
                 if ended { self.stop() }
             }
         }
@@ -130,8 +174,10 @@ final class Dictation {
         engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
     }
 
-    private nonisolated static func listen(_ recognizer: SFSpeechRecognizer, _ request: SFSpeechRecognitionRequest, _ report: @escaping @Sendable (String?, Bool) -> Void) -> SFSpeechRecognitionTask {
-        recognizer.recognitionTask(with: request) { result, error in report(result?.bestTranscription.formattedString, error != nil || result?.isFinal == true) }
+    private nonisolated static func listen(_ recognizer: SFSpeechRecognizer, _ request: SFSpeechRecognitionRequest, _ report: @escaping @Sendable (String?, Bool, Bool) -> Void) -> SFSpeechRecognitionTask {
+        recognizer.recognitionTask(with: request) { result, error in
+            report(result?.bestTranscription.formattedString, result?.speechRecognitionMetadata != nil, error != nil || result?.isFinal == true)
+        }
     }
 
     private nonisolated static func mayListen() async -> Bool {

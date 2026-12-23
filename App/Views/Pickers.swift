@@ -210,6 +210,7 @@ struct SettingsView: View {
     @AppStorage("look") private var look = Look.system
     @AppStorage("letters") private var letters = Letters.plain
     @AppStorage("name") private var name = ""
+    @AppStorage("mascot-on") private var hasMascot = true
     @State private var editing = false
     @State private var leaving = false
 
@@ -223,6 +224,10 @@ struct SettingsView: View {
                 Section("Appearance") {
                     row("Look", "circle.lefthalf.filled") { choice($look) { $0.name } }
                     row("Letters", "textformat") { choice($letters) { $0.name } }
+                    NavigationLink { MascotPage() } label: {
+                        row("Mascot", "face.smiling") { Text(hasMascot ? "On" : "Off").foregroundStyle(Theme.soft) }
+                    }
+                    .accessibilityIdentifier("mascot-page")
                 }
                 .listRowBackground(Theme.box)
                 Section("Server") {

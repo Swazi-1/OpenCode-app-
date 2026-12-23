@@ -5,12 +5,13 @@ on:
   pull_request:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   ipa:
+    name: Build the IPA
     # The Apple chip Macs (macos-26, macos-15) often had none free. The Intel ones have the same Xcode 26.
     runs-on: macos-26-intel
     timeout-minutes: 40
@@ -28,53 +29,21 @@ jobs:
           set -o pipefail
           xcodebuild -project OpenCodePi.xcodeproj -scheme OpenCodePi -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} build 2>&1 | tee build.log | grep -E 'error:|warning:|BUILD' | sort -u
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} build 2>&1 | tee build.log | grep -E 'error:|warning:|BUILD' | sort -u | sed -E 's/^(.*error: .*)$/::error::\1/'
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/OpenCodePi.app Payload/
           zip -qry OpenCodePi.ipa Payload
+      - name: Put the IPA on the download page
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name == 'main' && 'newest' || 'native-test' }}
+          NAME: ${{ github.ref_name == 'main' && 'Newest build' || 'Native app (test)' }}
+        run: |
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "$NAME" --notes "Commit $GITHUB_SHA" OpenCodePi.ipa
       - uses: actions/upload-artifact@v5
-        if: always()
+        if: failure()
         with:
           name: log-build
           path: build.log
-      - uses: actions/upload-artifact@v5
-        with:
-          name: OpenCodePi-ipa
-          path: OpenCodePi.ipa
-          if-no-files-found: error
-  publish:
-    # Puts the app on the Releases page.
-    needs: ipa
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/download-artifact@v5
-        with:
-          name: OpenCodePi-ipa
-      - run: |
-          gh release delete newest --yes --cleanup-tag || true
-          gh release create newest --prerelease --target "$GITHUB_SHA" --title "Newest build" --notes "Commit $GITHUB_SHA" OpenCodePi.ipa
-  try-out:
-    # The new version, apart from the normal download. The log is only there when the build failed.
-    needs: ipa
-    if: always() && !cancelled() && github.ref == 'refs/heads/native'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/download-artifact@v5
-        with:
-          path: all
-      - run: |
-          FILE=all/OpenCodePi-ipa/OpenCodePi.ipa
-          [ -f "$FILE" ] || FILE=all/log-build/build.log
-          gh release delete native-test --yes --cleanup-tag || true
-          gh release create native-test --prerelease --target "$GITHUB_SHA" --title "Native app (test)" --notes "The new app without a web page. Commit $GITHUB_SHA, build: ${{ needs.ipa.result }}" "$FILE"

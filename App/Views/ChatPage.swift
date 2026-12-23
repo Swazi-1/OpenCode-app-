@@ -17,6 +17,7 @@ struct ChatPage: View {
     @State private var usage = false
     @FocusState private var typing: Bool
     @AppStorage("name") private var name = ""
+    @AppStorage("mascot-on") private var hasMascot = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,6 +35,10 @@ struct ChatPage: View {
                 HelperBar(chat: chat)
                 PersistBar(chat: chat)
                 Composer(chat: chat, typing: $typing, isTyping: typing)
+            }
+            // He stands on whatever is on top, so he never covers its buttons.
+            .overlay(alignment: .topTrailing) {
+                if hasMascot { Mascot().padding(.trailing, 20).offset(y: -CGFloat(MascotReel.high)) }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -142,6 +147,9 @@ struct ChatPage: View {
     /// What can move the page. Compared as one, so one change scrolls once.
     private struct Moment: Equatable { var rows: [Row]; var busy: Bool; var sent: Int; var space: CGFloat }
 
+    /// Keeps the end of the answer above his head.
+    private var mascotRoom: CGFloat { hasMascot ? 30 : 0 }
+
     private var messages: some View {
         let parts = chat.rows.turn(isRunning: chat.isRunning)
         return ScrollViewReader { place in
@@ -157,8 +165,8 @@ struct ChatPage: View {
                             Spark(size: 22, working: true).padding(.vertical, 4).accessibilityHidden(false).accessibilityLabel("Working").accessibilityIdentifier("working")
                         }
                     }
-                    .frame(maxWidth: .infinity, minHeight: max(0, space - 46), alignment: .topLeading)
-                    Color.clear.frame(height: 14).id("end")
+                    .frame(maxWidth: .infinity, minHeight: max(0, space - 46 - mascotRoom), alignment: .topLeading)
+                    Color.clear.frame(height: 14 + mascotRoom).id("end")
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 14)

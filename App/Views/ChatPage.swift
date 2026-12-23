@@ -13,6 +13,8 @@ struct ChatPage: View {
     @State private var deleting = false
     @State private var title = ""
     @State private var folders = false
+    @State private var changes = false
+    @State private var usage = false
     @FocusState private var typing: Bool
     @AppStorage("name") private var name = ""
 
@@ -29,6 +31,8 @@ struct ChatPage: View {
             }
             VStack(spacing: 10) {
                 Questions(chat: chat)
+                HelperBar(chat: chat)
+                PersistBar(chat: chat)
                 Composer(chat: chat, typing: $typing, isTyping: typing)
             }
             .padding(.horizontal, 12)
@@ -45,6 +49,11 @@ struct ChatPage: View {
         .confirmationDialog("Delete this chat for good?", isPresented: $deleting, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { if let chat = chat.chat { app.delete(chat) } }
         } message: { Text("It also disappears from the website.") }
+        .sheet(item: $chat.helperPage) { HelpersPage(chat: chat, start: $0.id).environment(app) }
+        .sheet(isPresented: $changes) { ChangesPage(chat: chat).environment(app) }
+        .sheet(isPresented: $usage) { UsagePage(chat: chat).environment(app) }
+        .modifier(PersistWatch(chat: chat))
+        .onDisappear { Speaker.shared.stop() }
         .sheet(isPresented: $folders) { FolderPicker(folder: $chat.folder).environment(app).onDisappear { Task { await app.loadExtras() } } }
     }
 
@@ -76,7 +85,12 @@ struct ChatPage: View {
                     title = info.title ?? ""
                     renaming = true
                 }
+                Button(app.isPinned(info) ? "Unpin" : "Pin", systemImage: app.isPinned(info) ? "pin.slash" : "pin") { app.pin(info) }
+                Divider()
                 Button("Choose a model", systemImage: "cpu") { chat.isPicking = true }
+                Button("Changes", systemImage: "plus.forwardslash.minus") { changes = true }
+                Button("Context and usage", systemImage: "chart.pie") { usage = true }
+                if !chat.helpers.isEmpty { Button("Helpers", systemImage: "person.2") { chat.helperPage = HelperPlace(id: "") } }
                 Button("Summarize to make room", systemImage: "arrow.down.right.and.arrow.up.left") { chat.summarize() }.disabled(chat.isRunning)
                 Divider()
                 Button("Archive", systemImage: "archivebox") { app.archive(info) }
@@ -198,7 +212,7 @@ struct ChatPage: View {
         }
     }
 
-    private func line(_ row: Row) -> some View { RowView(row: row, model: name(of: row)).equatable() }
+    private func line(_ row: Row) -> some View { RowView(row: row, model: name(of: row), canAsk: !chat.isBusy && row.id == chat.rows.last?.id).equatable() }
 
     private func name(of row: Row) -> String? {
         guard case let .end(_, _, model) = row, let model else { return nil }

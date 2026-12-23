@@ -7,6 +7,9 @@ The chats live on your server, so the app and the website always show the same h
 - New chats in any folder, with any model and thinking level your server has.
 - Answers appear while they are written, with formatted text, code, tables and pictures.
 - See every step: commands, file changes and helpers. Answer questions and permissions.
+- `/persist` runs with time left, checklist, pause and stop. Watch and stop helpers.
+- Build or Plan, all changed files, how full a chat is, and what is left of the Go plan.
+- Pin chats, ask again, let answers be read out loud, talk instead of typing.
 - Commands such as `/persist`, photos, files, search, rename, archive and delete.
 - Type the server's address once; the login is kept in the iPhone's Keychain.
 - Works away from home through your own server, encrypted. No extra app or account.

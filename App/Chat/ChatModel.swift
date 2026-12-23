@@ -1,6 +1,9 @@
 import Observation
 import SwiftUI
 
+/// Which helper to show first. An empty ID is the list.
+struct HelperPlace: Identifiable, Equatable { var id: String }
+
 /// The open chat: its messages, and what is being typed. `chat` is nil until the first message is sent.
 @MainActor
 @Observable
@@ -22,6 +25,12 @@ final class ChatModel: Identifiable {
     /// Goes up when a message is sent, so the page can scroll down.
     private(set) var sent = 0
 
+    private(set) var helpers: [Chat] = []
+    private(set) var run: PersistRun?
+    /// The helpers' page is open, at this helper or at the list ("").
+    var helperPage: HelperPlace?
+    private var agentChoice: String?
+
     /// The list of models is open.
     var isPicking = false
     var draft = ""
@@ -42,6 +51,8 @@ final class ChatModel: Identifiable {
 
     var directory: String? { chat?.directory ?? folder }
     var model: ModelRef? { choice ?? chat?.model ?? app.favorite }
+    var agent: String? { agentChoice ?? chat?.agent }
+    var workingHelpers: [Chat] { helpers.filter { app.running.contains($0.id) } }
     var isBusy: Bool { isRunning || isWaiting }
     var isEmpty: Bool { chat == nil && rows.isEmpty }
 
@@ -57,6 +68,16 @@ final class ChatModel: Identifiable {
             guard !Task.isCancelled, choice == ref, let api = app.api, (try? await api.choose(id, model: ref)) != nil, choice == ref else { return }
             chat?.model = ref
             choice = nil
+        }
+    }
+
+    func pick(agent: String) {
+        agentChoice = agent
+        guard let id = chat?.id else { return }
+        app.attempt { api in
+            try await api.choose(id, agent: agent)
+            self.chat?.agent = agent
+            if self.agentChoice == agent { self.agentChoice = nil }
         }
     }
 
@@ -107,6 +128,31 @@ final class ChatModel: Identifiable {
             }
         }
         loadQuestions()
+        loadHelpers()
+    }
+
+    func loadHelpers() {
+        guard let id = chat?.id, chat?.isHelper == false else { return }
+        Task { if let found = try? await app.api?.helpers(of: id) { helpers = found } }
+    }
+
+    /// Once. The bar asks again every few seconds while it shows.
+    func loadRun() async {
+        guard let id = chat?.id, let home = app.home, let api = app.api else { return }
+        do {
+            let new = try await api.persist(id, home: home)
+            if new != run { run = new }
+        } catch {}
+    }
+
+    /// "pause", "resume", "stop" or "extend 1h"
+    func persist(_ word: String) {
+        guard let id = chat?.id else { return }
+        app.attempt { api in
+            try await api.command(id, name: "persist", text: word, files: [])
+            try? await Task.sleep(for: .milliseconds(500))
+            await self.loadRun()
+        }
     }
 
     func loadEarlier() async {
@@ -164,14 +210,35 @@ final class ChatModel: Identifiable {
         }
     }
 
+    /// Asks the last question once more. The first answer stays, and so do its changes to files.
+    func again() {
+        guard !isBusy, let id = chat?.id, case let .user(_, text, files, _)? = rows.last(where: { if case .user = $0 { true } else { false } }) else { return }
+        let message = MessageID.make()
+        timeline.sent(Message(id: message, created: Date.now.timeIntervalSince1970 * 1000, kind: .user(text: text, files: files)))
+        sent += 1
+        show()
+        Task {
+            do {
+                guard let api = app.api else { throw APIError.offline }
+                if let choice, choice != chat?.model { try await api.choose(id, model: choice) }
+                try await api.prompt(id, message: message, text: text, files: files.map { ["uri": .string($0.uri), "name": .string($0.name ?? "file")] })
+            } catch {
+                timeline.unsend(message)
+                show()
+                app.problem = "Not sent. " + error.localizedDescription
+            }
+        }
+    }
+
     private func deliver(_ id: String, _ text: String, _ files: [Upload]) async throws {
         guard let api = app.api else { throw APIError.offline }
         let model = self.model
         if chat == nil {
-            let new = try await api.create(directory: folder, model: model)
+            let new = try await api.create(directory: folder, model: model, agent: agentChoice)
             chat = new
             app.put(new)
             choice = nil
+            agentChoice = nil
         } else if let choice, let chat, choice != chat.model {
             try await api.choose(chat.id, model: choice)
             self.chat?.model = choice
@@ -186,11 +253,11 @@ final class ChatModel: Identifiable {
             return
         }
         do {
-            try await api.prompt(chat.id, message: id, text: text, files: files)
+            try await api.prompt(chat.id, message: id, text: text, files: files.map(\.json))
         } catch APIError.offline {
             // Maybe only the answer got lost. The same ID is never counted twice.
             try await Task.sleep(for: .seconds(2))
-            try await (app.api ?? api).prompt(chat.id, message: id, text: text, files: files)
+            try await (app.api ?? api).prompt(chat.id, message: id, text: text, files: files.map(\.json))
         }
     }
 

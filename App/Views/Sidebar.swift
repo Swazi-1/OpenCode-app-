@@ -76,13 +76,12 @@ struct Sidebar: View {
     private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
-                ForEach(Self.groups(app.found ?? app.chats), id: \.name) { group in
-                    Text(group.name)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Theme.soft)
-                        .padding(.horizontal, 22)
-                        .padding(.top, 20)
-                        .padding(.bottom, 6)
+                if app.found == nil, !app.pinned.isEmpty {
+                    heading("Pinned")
+                    ForEach(app.pinned) { row($0) }
+                }
+                ForEach(Self.groups(app.found ?? app.chats.filter { !app.isPinned($0) }), id: \.name) { group in
+                    heading(group.name)
                     ForEach(group.chats) { row($0) }
                 }
                 if app.found == nil, app.hasMore {
@@ -94,6 +93,10 @@ struct Sidebar: View {
         }
         .scrollDismissesKeyboard(.immediately)
         .refreshable { app.start() }
+    }
+
+    private func heading(_ text: String) -> some View {
+        Text(text).font(.subheadline.weight(.medium)).foregroundStyle(Theme.soft).padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 6)
     }
 
     private func row(_ chat: Chat) -> some View {
@@ -125,6 +128,7 @@ struct Sidebar: View {
         .padding(.horizontal, 10)
         .accessibilityIdentifier("chat")
         .contextMenu {
+            Button(app.isPinned(chat) ? "Unpin" : "Pin", systemImage: app.isPinned(chat) ? "pin.slash" : "pin") { app.pin(chat) }
             Button("Rename", systemImage: "pencil") {
                 title = chat.title ?? ""
                 renaming = chat

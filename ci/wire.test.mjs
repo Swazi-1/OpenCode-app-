@@ -100,6 +100,32 @@ test("a chat from the app, as the website sees it", { timeout: 120000 }, async (
   const info = (await call("GET", `api/session/${chat.id}`)).data
   await call("POST", `api/session/${chat.id}/view`, { idle: info.time.idle }, 204)
 
+  // Ways of working, changes, context, limits and helpers
+  const agents = (await call("GET", "api/agent?" + place)).data.filter((a) => !a.hidden && ["primary", "all"].includes(a.mode))
+  assert.ok(agents.some((a) => a.id === "build") && agents.some((a) => a.id === "plan"), JSON.stringify(agents.map((a) => a.id)))
+  await call("POST", `api/session/${chat.id}/agent`, { agent: "plan" }, 204)
+  await until("the new way of working", () => events.some((e) => e.type === "session.agent.selected" && e.data.agent === "plan"))
+  assert.equal((await call("GET", `api/session/${chat.id}`)).data.agent, "plan")
+  const planned = (await call("POST", "api/session", { location: { directory: home }, agent: "plan" })).data
+  assert.equal(planned.agent, "plan")
+  await call("DELETE", `api/session/${planned.id}`, undefined, 204)
+  const end = async (order) => (await call("GET", `api/session/${chat.id}/message?limit=1&order=${order}&type=user`)).data[0].id
+  const [from, to] = [await end("asc"), await end("desc")]
+  assert.equal(from, first)
+  assert.notEqual(from, to)
+  assert.ok(Array.isArray((await call("GET", `api/session/${chat.id}/diff?context=3`)).data))
+  assert.ok(Array.isArray((await call("GET", `api/session/${chat.id}/diff?context=3&from=${from}&to=${to}`)).data))
+  const use = (await call("GET", `api/experimental/session/${chat.id}/context/usage?topItems=1&includeText=false`)).data
+  assert.ok(Number.isInteger(use.window.limit) && use.buckets.length)
+  assert.ok("data" in (await call("GET", "api/experimental/usage/limits?" + place)))
+  const helper = (await call("POST", "api/session", { parentID: chat.id, title: "Helper" })).data
+  assert.deepEqual((await call("GET", `api/session?limit=50&order=desc&parentID=${chat.id}`)).data.map((s) => s.id), [helper.id])
+  await call("GET", `api/fs/read/no/such/file.json?` + place, undefined, 404)
+  // The same question again, with the picture it had
+  const old = users[1]
+  await call("POST", `api/session/${chat.id}/prompt`, { id: id(), text: old.text, files: old.files.map((f) => ({ uri: /^(media|data):/.test(f.data) ? f.data : `data:${f.mime};base64,${f.data}`, name: f.name })) })
+  await until("the answer to the same question", done(3))
+
   // Pages of messages
   const newest = await call("GET", `api/session/${chat.id}/message?limit=2&order=desc`)
   const older = await call("GET", `api/session/${chat.id}/message?limit=2&cursor=` + encodeURIComponent(newest.cursor.next))

@@ -12,9 +12,10 @@ struct Composer: View {
     @State private var photo: [PhotosPickerItem] = []
     @State private var camera = false
     @State private var files = false
+    @State private var dictation = Dictation()
 
     /// One slim line while nothing is being written, as in the Claude app.
-    private var isWide: Bool { isTyping || chat.isEmpty || !chat.draft.isEmpty || !chat.uploads.isEmpty }
+    private var isWide: Bool { isTyping || dictation.isOn || chat.isEmpty || !chat.draft.isEmpty || !chat.uploads.isEmpty }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -33,14 +34,16 @@ struct Composer: View {
                         .padding(.top, isWide ? 16 : 0)
                         .padding(.bottom, isWide ? 10 : 0)
                         .accessibilityIdentifier("message")
-                    if !isWide { mainButton }
+                    if !isWide { micButton; mainButton }
                 }
                 .padding(isWide ? 0 : 8)
                 if isWide {
                     HStack(spacing: 8) {
                         addMenu
                         modelButton
-                        Spacer(minLength: 4)
+                        agentButton
+                        Spacer(minLength: 0)
+                        micButton
                         mainButton
                     }
                     .padding(.horizontal, 10)
@@ -53,6 +56,7 @@ struct Composer: View {
             .onTapGesture { typing.wrappedValue = true }
             .animation(.snappy(duration: 0.22), value: isWide)
         }
+        .onDisappear { dictation.stop() }
         .sheet(isPresented: $chat.isPicking) { ModelPicker(chat: chat).environment(app) }
         .photosPicker(isPresented: $photos, selection: $photo, maxSelectionCount: 8, matching: .images)
         .onChange(of: photo) { addPhotos() }
@@ -92,6 +96,63 @@ struct Composer: View {
         .accessibilityIdentifier("model")
     }
 
+    /// Build or Plan. Only the icon while it is the usual one, so there is room for the model.
+    @ViewBuilder
+    private var agentButton: some View {
+        let usual = app.agents.first { $0.id == "build" } ?? app.agents.first
+        let agent = app.agents.first { $0.id == chat.agent } ?? usual
+        if app.agents.count > 1, let agent {
+            Menu {
+                ForEach(app.agents) { item in
+                    Button { chat.pick(agent: item.id) } label: {
+                        if item.id == agent.id { Label(item.name, systemImage: "checkmark") } else { Text(item.name) }
+                        if let about = item.about { Text(about) }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: agent.id == "plan" ? "map" : agent.id == "build" ? "hammer" : "person").font(.system(size: 15))
+                    if agent.id != usual?.id { Text(agent.name).font(.subheadline).lineLimit(1).fixedSize() }
+                }
+                .foregroundStyle(agent.id == usual?.id ? Theme.soft : Theme.accent)
+                .padding(.horizontal, agent.id == usual?.id ? 0 : 12)
+                .frame(minWidth: 40)
+                .frame(height: 40)
+                .background(Theme.chip, in: Capsule())
+            }
+            .accessibilityLabel("Way of working: " + agent.name)
+            .accessibilityIdentifier("agent")
+        }
+    }
+
+    private var micButton: some View {
+        Button { talk() } label: {
+            Image(systemName: dictation.isOn ? "waveform" : "mic")
+                .font(.system(size: 17))
+                .symbolEffect(.variableColor.iterative, isActive: dictation.isOn)
+                .foregroundStyle(dictation.isOn ? .white : Theme.text)
+                .frame(width: 40, height: 40)
+                .background(dictation.isOn ? Theme.accent : Theme.chip, in: Circle())
+        }
+        .buttonStyle(Press())
+        .accessibilityLabel(dictation.isOn ? "Stop listening" : "Talk")
+        .accessibilityIdentifier("mic")
+    }
+
+    private func talk() {
+        if dictation.isOn { return dictation.stop() }
+        // The language of the keyboard, since that is the one being written.
+        let language = UITextInputMode.activeInputModes.first { $0.primaryLanguage != "emoji" }?.primaryLanguage
+        let before = chat.draft.isEmpty || chat.draft.hasSuffix(" ") || chat.draft.hasSuffix("\n") ? chat.draft : chat.draft + " "
+        Task {
+            do {
+                try await dictation.start(language: language) { chat.draft = before + $0 }
+            } catch {
+                app.problem = error.localizedDescription
+            }
+        }
+    }
+
     /// Stop while the AI works, otherwise send.
     private var mainButton: some View {
         let stops = chat.isRunning && !chat.canSend, ready = stops || chat.canSend
@@ -100,6 +161,7 @@ struct Composer: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             // The keyboard makes room for the answer.
             typing.wrappedValue = false
+            dictation.stop()
             chat.send()
         } label: {
             Image(systemName: stops ? "stop.fill" : "arrow.up")

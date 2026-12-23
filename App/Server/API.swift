@@ -112,10 +112,16 @@ struct API: Sendable {
 
     func running() async throws -> Set<String> { Set(try await get("api/session/active")["data"].object.keys) }
 
-    func create(directory: String?, model: ModelRef?) async throws -> Chat {
+    /// The helpers a chat has started.
+    func helpers(of id: String) async throws -> [Chat] {
+        try await get("api/session", query: [("limit", "50"), ("order", "desc"), ("parentID", id)])["data"].array.compactMap(Chat.init(json:))
+    }
+
+    func create(directory: String?, model: ModelRef?, agent: String?) async throws -> Chat {
         var body: [String: JSON] = [:]
         if let directory { body["location"] = ["directory": .string(directory)] }
         if let model { body["model"] = model.json }
+        if let agent { body["agent"] = .string(agent) }
         guard let chat = Chat(json: try await send("POST", "api/session", body: .object(body))["data"]) else {
             throw APIError.server(status: 200, message: "The server did not make a chat.")
         }
@@ -144,9 +150,9 @@ struct API: Sendable {
     }
 
     /// The same message ID twice counts once, so trying again after a lost answer is safe.
-    func prompt(_ id: String, message: String, text: String, files: [Upload]) async throws {
+    func prompt(_ id: String, message: String, text: String, files: [JSON]) async throws {
         var body: [String: JSON] = ["id": .string(message), "text": .string(text)]
-        if !files.isEmpty { body["files"] = .array(files.map(\.json)) }
+        if !files.isEmpty { body["files"] = .array(files) }
         try await send("POST", "api/session/\(id)/prompt", body: .object(body))
     }
 
@@ -157,6 +163,7 @@ struct API: Sendable {
     }
 
     func choose(_ id: String, model: ModelRef) async throws { try await send("POST", "api/session/\(id)/model", body: ["model": model.json]) }
+    func choose(_ id: String, agent: String) async throws { try await send("POST", "api/session/\(id)/agent", body: ["agent": .string(agent)]) }
     func stop(_ id: String) async throws { try await send("POST", "api/session/\(id)/interrupt") }
     func summarize(_ id: String) async throws { try await send("POST", "api/session/\(id)/compact", body: .object([:])) }
 
@@ -169,6 +176,37 @@ struct API: Sendable {
         }
         guard uri.hasPrefix("media:") else { throw APIError.server(status: 404, message: "The picture could not be found.") }
         return try await bytes(request("GET", "api/experimental/media/\(uri.dropFirst(6))"))
+    }
+
+    // MARK: Looking closer
+
+    /// What changed in the files: by the last answer, or since the chat began.
+    func changes(_ id: String, all: Bool) async throws -> [FileChange] {
+        var query: [(String, String)] = [("context", "3")]
+        if all {
+            let path = "api/session/\(id)/message"
+            async let first = get(path, query: [("limit", "1"), ("order", "asc"), ("type", "user")])
+            async let last = get(path, query: [("limit", "1"), ("order", "desc"), ("type", "user")])
+            let ends = try await (first["data"].array.first?["id"].text, last["data"].array.first?["id"].text)
+            guard let from = ends.0, let to = ends.1 else { return [] }
+            query += [("from", from), ("to", to)]
+        }
+        return try await get("api/session/\(id)/diff", query: query)["data"].array.compactMap(FileChange.init(json:))
+    }
+
+    func context(_ id: String) async throws -> ContextUse? {
+        ContextUse(json: try await get("api/experimental/session/\(id)/context/usage", query: [("topItems", "1"), ("includeText", "false")])["data"])
+    }
+
+    func limits(_ directory: String?) async throws -> PlanLimits? { PlanLimits(json: try await get("api/experimental/usage/limits", query: place(directory))["data"]) }
+
+    /// nil when no /persist run ever was in this chat.
+    func persist(_ id: String, home: String) async throws -> PersistRun? {
+        do {
+            return PersistRun(json: try await get("api/fs/read/.local/share/opencode-persist/view/\(id).json", query: place(home)))
+        } catch APIError.server(status: 404, message: _) {
+            return nil
+        }
     }
 
     // MARK: Questions
@@ -194,6 +232,8 @@ struct API: Sendable {
     }
 
     func defaultModel(_ directory: String?) async throws -> ModelRef? { ModelRef(json: try await get("api/model/default", query: place(directory))["data"]) }
+
+    func agents(_ directory: String?) async throws -> [Agent] { try await get("api/agent", query: place(directory))["data"].array.compactMap(Agent.init(json:)) }
 
     func commands(_ directory: String?) async throws -> [Command] {
         try await get("api/command", query: place(directory))["data"].array.compactMap(Command.init(json:)).sorted { $0.name < $1.name }
@@ -283,7 +323,7 @@ struct LiveEvent: Equatable, Sendable {
     /// Only what the app shows, to save mobile data.
     static let types = [
         "session.created", "session.deleted", "session.renamed", "session.archived", "session.unarchived", "session.viewed",
-        "session.model.selected", "session.moved", "session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled",
+        "session.model.selected", "session.agent.selected", "session.moved", "session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled",
         "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
         "session.step.started", "session.step.ended", "session.step.failed", "session.retry.scheduled",
         "session.text.started", "session.text.delta", "session.text.ended",

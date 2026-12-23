@@ -17,7 +17,10 @@ final class AppModel {
     private(set) var projects: [Project] = Cache.load("projects") ?? []
     private(set) var home: String?
     private(set) var commands: [Command] = []
+    private(set) var agents: [Agent] = []
     private(set) var hasMore = false
+    /// Kept on this phone. OpenCode itself has no pins.
+    private(set) var pinned: [Chat] = Cache.load("pinned") ?? [] { didSet { Cache.save(pinned, "pinned") } }
     /// Found by searching. nil while there is no search.
     private(set) var found: [Chat]?
     private(set) var current: ChatModel! = nil { didSet { keep(oldValue) } }
@@ -27,6 +30,8 @@ final class AppModel {
     private(set) var favorite: ModelRef? { didSet { Self.store(favorite, "model") } }
     private(set) var recent: [ModelRef] { didSet { Self.store(recent, "recentModels") } }
 
+    /// A helper that is being looked at. It is kept up to date like the open chat.
+    @ObservationIgnored private weak var watched: ChatModel?
     @ObservationIgnored private(set) var api: API?
     /// The last few open chats, so going back to one is instant.
     @ObservationIgnored private var kept: [ChatModel] = []
@@ -117,6 +122,7 @@ final class AppModel {
                 // Whatever happened in between is read now. Listening came first, so nothing falls through.
                 Task { await self.refresh() }
                 current.reload()
+                watched?.reload()
             } else {
                 take(event)
             }
@@ -128,6 +134,8 @@ final class AppModel {
     private func take(_ event: LiveEvent) {
         guard let id = event.chat else { return }
         if id == current.chat?.id { current.take(event) }
+        if let watched, id == watched.chat?.id { watched.take(event) }
+        if event.type == "session.created", event.data["parentID"].text == current.chat?.id { current.loadHelpers() }
         switch event.type {
         case "session.execution.started", "session.step.started": running.insert(id)
         case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
@@ -136,6 +144,7 @@ final class AppModel {
             Task { await self.finished(id) }
         case "session.renamed": change(id) { $0.title = event.data["title"].text }
         case "session.model.selected": change(id) { $0.model = ModelRef(json: event.data["model"]) }
+        case "session.agent.selected": change(id) { $0.agent = event.data["agent"].text }
         case "session.viewed": change(id) { $0.viewed = event.data["idle"].double }
         case "session.deleted", "session.archived": remove(id)
         case "session.created" where event.data["parentID"].isNull, "session.unarchived", "session.moved": refreshSoon()
@@ -179,6 +188,13 @@ final class AppModel {
             Cache.save(folders, "projects")
         }
         if home == nil { home = try? await api.home() }
+        for chat in pinned where !chats.contains(where: { $0.id == chat.id }) {
+            do {
+                if let fresh = try await api.chat(chat.id), !fresh.isArchived { change(chat.id) { $0 = fresh } } else { pinned.removeAll { $0.id == chat.id } }
+            } catch APIError.server(status: 404, message: _) {
+                pinned.removeAll { $0.id == chat.id }
+            } catch {}
+        }
         await loadExtras(force: true)
     }
 
@@ -221,18 +237,21 @@ final class AppModel {
         guard !chat.isHelper, !chat.isArchived else { return }
         if let place = chats.firstIndex(where: { $0.id == chat.id }) { chats[place] = chat } else { chats.append(chat) }
         if sort { chats = sorted(chats) }
+        if let place = pinned.firstIndex(where: { $0.id == chat.id }), pinned[place] != chat { pinned[place] = chat }
         if current.chat?.id == chat.id { current.chat = chat }
     }
 
     private func change(_ id: String, _ edit: (inout Chat) -> Void) {
         if let place = chats.firstIndex(where: { $0.id == id }) { edit(&chats[place]) }
         if let place = found?.firstIndex(where: { $0.id == id }) { edit(&found![place]) }
+        if let place = pinned.firstIndex(where: { $0.id == id }) { edit(&pinned[place]) }
         if current.chat?.id == id { edit(&current.chat!) }
     }
 
     private func remove(_ id: String) {
         chats.removeAll { $0.id == id }
         found?.removeAll { $0.id == id }
+        if pinned.contains(where: { $0.id == id }) { pinned.removeAll { $0.id == id } }
         if current.chat?.id == id { newChat() }
         kept.removeAll { $0.chat?.id == id }
     }
@@ -266,6 +285,16 @@ final class AppModel {
         current = ChatModel(app: self, chat: nil)
         current.folder = folder
         Task { await loadExtras() }
+    }
+
+    func isPinned(_ chat: Chat) -> Bool { pinned.contains { $0.id == chat.id } }
+    func pin(_ chat: Chat) { if isPinned(chat) { pinned.removeAll { $0.id == chat.id } } else { pinned.append(chat) } }
+
+    /// Looks at a helper. nil when its page closes.
+    func watch(_ helper: ChatModel?) {
+        watched = helper
+        helper?.running(running)
+        helper?.reload()
     }
 
     func rename(_ chat: Chat, _ title: String) {
@@ -303,8 +332,11 @@ final class AppModel {
         async let list = api.models(folder)
         async let names = api.commands(folder)
         async let preset = api.defaultModel(folder)
+        async let ways = try? api.agents(folder)
         let found = (try? await list, try? await names, (try? await preset) ?? nil)
+        let agents = await ways
         guard folder == current.directory else { return }
+        if let agents { self.agents = agents }
         if let list = found.0, !list.isEmpty {
             models = list
             Cache.save(list, "models")

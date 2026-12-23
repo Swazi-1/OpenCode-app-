@@ -87,6 +87,10 @@ struct Chat: Identifiable, Equatable, Codable, Sendable {
     var model: ModelRef?
     var isHelper: Bool
     var isArchived: Bool
+    var parent: String?
+    var agent: String?
+    var tokens: Int?
+    var cost: Double?
 
     init?(json: JSON) {
         guard let id = json["id"].text else { return nil }
@@ -97,7 +101,12 @@ struct Chat: Identifiable, Equatable, Codable, Sendable {
         idle = json["time"]["idle"].double
         viewed = json["time"]["viewed"].double
         model = ModelRef(json: json["model"])
-        isHelper = json["parentID"].text != nil
+        parent = json["parentID"].text
+        isHelper = parent != nil
+        agent = json["agent"].text
+        let used = json["tokens"]
+        tokens = [used["input"], used["output"], used["reasoning"], used["cache"]["read"], used["cache"]["write"]].compactMap(\.int).reduce(0, +)
+        cost = json["cost"].double
         isArchived = json["time"]["archived"].double != nil
     }
 

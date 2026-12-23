@@ -5,6 +5,8 @@ struct RowView: View, Equatable {
     let row: Row
     /// The model's name for the line under an answer.
     let model: String?
+    /// The last answer can be asked for again.
+    var canAsk = false
 
     var body: some View {
         switch row {
@@ -14,7 +16,7 @@ struct RowView: View, Equatable {
         case let .note(_, text, symbol):
             Label(text, systemImage: symbol).font(.footnote).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .center).multilineTextAlignment(.center)
         case let .failure(_, problem): FailureCard(problem: problem)
-        case let .end(_, answer, _):
+        case let .end(id, answer, _):
             HStack(spacing: 2) {
                 CopyButton(text: answer)
                 ShareLink(item: answer) {
@@ -22,12 +24,40 @@ struct RowView: View, Equatable {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Share")
+                ListenButton(id: id, text: answer)
+                if canAsk { AgainButton() }
                 if let model { Text(model).font(.caption).foregroundStyle(Theme.soft).padding(.leading, 6) }
                 Spacer()
             }
             .padding(.leading, -10)
             .padding(.top, -8)
         }
+    }
+}
+
+private struct ListenButton: View {
+    let id: String
+    let text: String
+
+    var body: some View {
+        let isReading = Speaker.shared.reading == id
+        Button { Speaker.shared.toggle(id, text) } label: {
+            Image(systemName: isReading ? "stop.circle" : "play").font(.system(size: 15)).foregroundStyle(isReading ? Theme.accent : Theme.soft)
+                .contentTransition(.symbolEffect(.replace)).frame(width: 38, height: 34).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isReading ? "Stop reading" : "Read out loud")
+    }
+}
+
+private struct AgainButton: View {
+    @Environment(AppModel.self) private var app
+    var body: some View {
+        Button { app.current.again() } label: {
+            Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 15)).foregroundStyle(Theme.soft).frame(width: 38, height: 34).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Ask again")
     }
 }
 
@@ -168,6 +198,7 @@ struct WorkView: View {
     let busy: Bool
     @State private var open = false
     @State private var detail: ToolCall?
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -206,7 +237,7 @@ struct WorkView: View {
                 Text(Block.inline(text)).font(.footnote).foregroundStyle(Theme.soft).textSelection(.enabled).padding(.vertical, 6)
             }
         case let .tool(call):
-            Button { detail = call } label: {
+            Button { if let helper = call.helper { app.current.helperPage = HelperPlace(id: helper) } else { detail = call } } label: {
                 HStack(spacing: 9) {
                     Group {
                         switch call.status {
@@ -315,5 +346,5 @@ struct StepDetail: View {
     }
 
     /// Very long outputs would make the page slow.
-    private static func short(_ text: String) -> String { text.count > 30_000 ? String(text.prefix(30_000)) + "\n… (cut here)" : text }
+    static func short(_ text: String) -> String { text.count > 30_000 ? String(text.prefix(30_000)) + "\n… (cut here)" : text }
 }
